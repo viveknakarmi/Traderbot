@@ -21,20 +21,52 @@ SUPPORTED_INTERVALS: dict[str, int] = {
     "15m": 900,
     "1h": 3600,
     "4h": 14400,
+    "1d": 86400,
+    "1w": 604800,
 }
 
 CRYPTO_CORE = {"BTC", "ETH", "SOL", "HYPE", "XRP", "SUI", "AVAX", "LINK", "DOGE", "ARB"}
-EQUITY_CANDIDATES = {"NVDA", "TSLA", "AAPL", "MSFT", "AMZN", "META", "GOOGL", "GOOG", "AMD", "COIN", "MSTR", "SPY", "QQQ", "PLTR"}
-GOLD_CANDIDATES = {"PAXG", "XAU", "GOLD", "XAUT", "GLD"}
+EQUITY_CANDIDATES = {
+    "NVDA",
+    "TSLA",
+    "AAPL",
+    "MSFT",
+    "AMZN",
+    "META",
+    "GOOGL",
+    "GOOG",
+    "AMD",
+    "COIN",
+    "MSTR",
+    "SPY",
+    "QQQ",
+    "PLTR",
+    "NFLX",
+    "TSM",
+    "ORCL",
+    "INTC",
+    "HOOD",
+    "XYZ100",
+}
+GOLD_CANDIDATES = {"PAXG", "XAU", "GOLD", "XAUT", "GLD", "SILVER", "CL", "COPPER", "NATGAS", "URANIUM"}
+HIP3_PERP_DEXS: tuple[str, ...] = ("xyz",)
+
+
+def strip_dex_prefix(symbol: str) -> str:
+    """Strip HIP-3 builder DEX prefix (e.g. 'xyz:NVDA' -> 'NVDA')."""
+    upper = symbol.upper().strip()
+    if ":" in upper:
+        return upper.split(":", 1)[1].strip()
+    return upper
 
 
 def classify_asset(symbol: str) -> str:
-    upper = symbol.upper().strip()
-    if upper in GOLD_CANDIDATES or "GOLD" in upper or upper.startswith("XAU") or upper.startswith("PAXG"):
+    base = strip_dex_prefix(symbol)
+    if base in GOLD_CANDIDATES or "GOLD" in base or base.startswith("XAU") or base.startswith("PAXG"):
         return "GOLD"
-    if upper in EQUITY_CANDIDATES:
+    if base in EQUITY_CANDIDATES:
         return "EQUITY_PERP"
-    if upper in CRYPTO_CORE:
+    if base in CRYPTO_CORE:
         return "CRYPTO"
     return "OTHER"
 
@@ -106,16 +138,22 @@ class HyperliquidMarketDataClient:
                 time.sleep(wait)
         raise RuntimeError(f"Hyperliquid API request failed after {retries} attempts: {last_exc}")
 
-    def fetch_meta_and_asset_ctxs(self) -> tuple[list[dict], list[dict]]:
-        data = self._post_info({"type": "metaAndAssetCtxs"})
+    def fetch_meta_and_asset_ctxs(self, dex: Optional[str] = None) -> tuple[list[dict], list[dict]]:
+        payload: dict[str, Any] = {"type": "metaAndAssetCtxs"}
+        if dex:
+            payload["dex"] = dex
+        data = self._post_info(payload)
         if not isinstance(data, list) or len(data) < 2:
             raise ValueError("Unexpected metaAndAssetCtxs response structure")
         universe = data[0].get("universe", [])
         ctxs = data[1]
         return universe, ctxs
 
-    def fetch_all_mids(self) -> dict[str, float]:
-        raw = self._post_info({"type": "allMids"})
+    def fetch_all_mids(self, dex: Optional[str] = None) -> dict[str, float]:
+        payload: dict[str, Any] = {"type": "allMids"}
+        if dex:
+            payload["dex"] = dex
+        raw = self._post_info(payload)
         out: dict[str, float] = {}
         if isinstance(raw, dict):
             for sym, px in raw.items():
@@ -229,93 +267,104 @@ class MarketDataService:
         self.client = client or HyperliquidMarketDataClient(self.settings)
 
     def sync_instruments_and_snapshots(self, symbols_for_l2: Optional[list[str]] = None) -> dict:
-        """Discover instruments from Hyperliquid metadata and persist latest market snapshots."""
-        universe, ctxs = self.client.fetch_meta_and_asset_ctxs()
+        """Discover instruments from Hyperliquid primary + HIP-3 DEX metadata and persist latest market snapshots."""
+        primary_universe, primary_ctxs = self.client.fetch_meta_and_asset_ctxs()
+        dex_batches: list[tuple[str, list[dict], list[dict]]] = [("primary", primary_universe, primary_ctxs)]
+        for dex_name in HIP3_PERP_DEXS:
+            try:
+                hip3_universe, hip3_ctxs = self.client.fetch_meta_and_asset_ctxs(dex=dex_name)
+                dex_batches.append((dex_name, hip3_universe, hip3_ctxs))
+            except Exception as exc:
+                logger.warning("hip3_dex_sync_failed", dex=dex_name, error=str(exc))
+
         now = datetime.now(timezone.utc)
         discovered_counts = {"CRYPTO": 0, "EQUITY_PERP": 0, "GOLD": 0, "OTHER": 0}
         equity_symbols: list[str] = []
         gold_symbols: list[str] = []
         snapshots_saved = 0
+        total_instruments = 0
 
-        l2_targets = set(symbols_for_l2 or ["BTC", "ETH", "SOL", "PAXG"])
+        l2_targets = set(symbols_for_l2 or ["BTC", "ETH", "SOL", "PAXG", "xyz:NVDA", "xyz:TSLA", "xyz:GOLD"])
 
-        for idx, meta in enumerate(universe):
-            symbol = str(meta.get("name", "")).strip()
-            if not symbol:
-                continue
-            asset_class = classify_asset(symbol)
-            discovered_counts[asset_class] = discovered_counts.get(asset_class, 0) + 1
-            if asset_class == "EQUITY_PERP":
-                equity_symbols.append(symbol)
-            elif asset_class == "GOLD":
-                gold_symbols.append(symbol)
+        for dex_name, universe, ctxs in dex_batches:
+            total_instruments += len(universe)
+            for idx, meta in enumerate(universe):
+                symbol = str(meta.get("name", "")).strip()
+                if not symbol:
+                    continue
+                asset_class = classify_asset(symbol)
+                discovered_counts[asset_class] = discovered_counts.get(asset_class, 0) + 1
+                if asset_class == "EQUITY_PERP":
+                    equity_symbols.append(symbol)
+                elif asset_class == "GOLD":
+                    gold_symbols.append(symbol)
 
-            sz_decimals = int(meta.get("szDecimals", 4))
-            max_lev = float(meta.get("maxLeverage", 1.0))
+                sz_decimals = int(meta.get("szDecimals", 4))
+                max_lev = float(meta.get("maxLeverage", 1.0))
 
-            inst = self.db.execute(select(Instrument).where(Instrument.symbol == symbol)).scalar_one_or_none()
-            if inst is None:
-                inst = Instrument(
-                    symbol=symbol,
-                    asset_class=asset_class,
-                    sz_decimals=sz_decimals,
-                    max_leverage=max_lev,
-                    min_order_size=10.0 ** (-sz_decimals),
-                    is_active=True,
-                    universe_index=idx,
-                    metadata_json=meta,
-                    last_seen_at=now,
-                )
-                self.db.add(inst)
-            else:
-                inst.asset_class = asset_class
-                inst.sz_decimals = sz_decimals
-                inst.max_leverage = max_lev
-                inst.is_active = True
-                inst.universe_index = idx
-                inst.metadata_json = meta
-                inst.last_seen_at = now
-
-            if idx < len(ctxs):
-                ctx = ctxs[idx]
-                mid = _to_float_or_none(ctx.get("midPx")) or _to_float_or_none(ctx.get("markPx"))
-                if mid and mid > 0:
-                    bid = ask = imbalance = spread_bps = None
-                    if symbol in l2_targets or asset_class in ("CRYPTO", "EQUITY_PERP", "GOLD"):
-                        try:
-                            l2 = self.client.fetch_l2_book(symbol)
-                            bid = l2["bid"]
-                            ask = l2["ask"]
-                            imbalance = l2["imbalance"]
-                            spread_bps = l2["spread_bps"]
-                        except Exception as exc:
-                            logger.warning("l2_fetch_failed", symbol=symbol, error=str(exc))
-
-                    snap = MarketSnapshot(
+                inst = self.db.execute(select(Instrument).where(Instrument.symbol == symbol)).scalar_one_or_none()
+                if inst is None:
+                    inst = Instrument(
                         symbol=symbol,
-                        mid_price=mid,
-                        bid_price=bid,
-                        ask_price=ask,
-                        mark_price=_to_float_or_none(ctx.get("markPx")),
-                        oracle_price=_to_float_or_none(ctx.get("oraclePx")),
-                        funding_rate=_to_float_or_none(ctx.get("funding")),
-                        open_interest=_to_float_or_none(ctx.get("openInterest")),
-                        volume_24h=_to_float_or_none(ctx.get("dayNtlVlm")),
-                        orderbook_imbalance=imbalance,
-                        spread_bps=spread_bps,
-                        is_stale=False,
-                        source="hyperliquid",
-                        observed_at=now,
+                        asset_class=asset_class,
+                        sz_decimals=sz_decimals,
+                        max_leverage=max_lev,
+                        min_order_size=10.0 ** (-sz_decimals),
+                        is_active=True,
+                        universe_index=idx,
+                        metadata_json={**meta, "dex": dex_name},
+                        last_seen_at=now,
                     )
-                    self.db.add(snap)
-                    snapshots_saved += 1
+                    self.db.add(inst)
+                else:
+                    inst.asset_class = asset_class
+                    inst.sz_decimals = sz_decimals
+                    inst.max_leverage = max_lev
+                    inst.is_active = True
+                    inst.universe_index = idx
+                    inst.metadata_json = {**meta, "dex": dex_name}
+                    inst.last_seen_at = now
+
+                if idx < len(ctxs):
+                    ctx = ctxs[idx]
+                    mid = _to_float_or_none(ctx.get("midPx")) or _to_float_or_none(ctx.get("markPx"))
+                    if mid and mid > 0:
+                        bid = ask = imbalance = spread_bps = None
+                        if symbol in l2_targets or asset_class in ("CRYPTO", "EQUITY_PERP", "GOLD"):
+                            try:
+                                l2 = self.client.fetch_l2_book(symbol)
+                                bid = l2["bid"]
+                                ask = l2["ask"]
+                                imbalance = l2["imbalance"]
+                                spread_bps = l2["spread_bps"]
+                            except Exception as exc:
+                                logger.warning("l2_fetch_failed", symbol=symbol, error=str(exc))
+
+                        snap = MarketSnapshot(
+                            symbol=symbol,
+                            mid_price=mid,
+                            bid_price=bid,
+                            ask_price=ask,
+                            mark_price=_to_float_or_none(ctx.get("markPx")),
+                            oracle_price=_to_float_or_none(ctx.get("oraclePx")),
+                            funding_rate=_to_float_or_none(ctx.get("funding")),
+                            open_interest=_to_float_or_none(ctx.get("openInterest")),
+                            volume_24h=_to_float_or_none(ctx.get("dayNtlVlm")),
+                            orderbook_imbalance=imbalance,
+                            spread_bps=spread_bps,
+                            is_stale=False,
+                            source="hyperliquid" if dex_name == "primary" else f"hyperliquid:{dex_name}",
+                            observed_at=now,
+                        )
+                        self.db.add(snap)
+                        snapshots_saved += 1
 
         self.db.add(
             AuditEvent(
                 event_type="MARKET_DATA_SYNC",
                 actor="MARKET_DATA_ENGINE",
                 severity="INFO",
-                summary=f"Synced {len(universe)} Hyperliquid instruments and {snapshots_saved} snapshots.",
+                summary=f"Synced {total_instruments} Hyperliquid instruments and {snapshots_saved} snapshots.",
                 payload_json={
                     "discovered_counts": discovered_counts,
                     "equity_perps": equity_symbols,
@@ -325,7 +374,7 @@ class MarketDataService:
         )
         self.db.commit()
         return {
-            "total_instruments": len(universe),
+            "total_instruments": total_instruments,
             "snapshots_saved": snapshots_saved,
             "discovered_counts": discovered_counts,
             "equity_perps": equity_symbols,

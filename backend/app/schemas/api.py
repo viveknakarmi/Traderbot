@@ -107,3 +107,52 @@ class GeminiKeyValidateResponse(BaseModel):
     valid: bool
     models_discovered: int
     top_models: list[str]
+
+
+class ChartCandlePoint(BaseModel):
+    time: int
+    open_time: str
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float
+
+
+class ChartPositionOverlay(BaseModel):
+    position_uid: str
+    symbol: str
+    side: str
+    status: str
+    entry_price: float
+    current_price: float
+    stop_loss: float
+    take_profit: float
+    quantity: float
+    realised_pnl: float
+    unrealised_pnl: float
+    close_reason: Optional[str] = None
+    opened_at: str
+    opened_ts: int
+    closed_at: Optional[str] = None
+    closed_ts: Optional[int] = None
+
+
+class ChartTickerSummary(BaseModel):
+    price: Optional[float] = None
+    change_pct: Optional[float] = None
+    period_high: Optional[float] = None
+    period_low: Optional[float] = None
+    volume_24h: Optional[float] = None
+    funding_rate: Optional[float] = None
+    spread_bps: Optional[float] = None
+    observed_at: Optional[str] = None
+
+
+class ChartDataResponse(BaseModel):
+    symbol: str
+    interval: str
+    asset_class: str
+    ticker: ChartTickerSummary
+    candles: list[ChartCandlePoint]
+    positions: list[ChartPositionOverlay]

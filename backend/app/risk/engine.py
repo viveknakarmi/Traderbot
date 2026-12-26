@@ -24,10 +24,39 @@ CORRELATION_GROUPS: dict[str, str] = {
     "TSLA": "US_TECH_EQUITY",
     "MSFT": "US_TECH_EQUITY",
     "AMD": "US_TECH_EQUITY",
+    "AMZN": "US_TECH_EQUITY",
+    "META": "US_TECH_EQUITY",
+    "GOOGL": "US_TECH_EQUITY",
+    "GOOG": "US_TECH_EQUITY",
+    "PLTR": "US_TECH_EQUITY",
+    "NFLX": "US_TECH_EQUITY",
+    "TSM": "US_TECH_EQUITY",
+    "ORCL": "US_TECH_EQUITY",
+    "INTC": "US_TECH_EQUITY",
+    "XYZ100": "US_TECH_EQUITY",
+    "SPY": "US_TECH_EQUITY",
+    "QQQ": "US_TECH_EQUITY",
+    "COIN": "CRYPTO_EQUITY",
+    "MSTR": "CRYPTO_EQUITY",
+    "HOOD": "CRYPTO_EQUITY",
     "PAXG": "GOLD",
     "XAU": "GOLD",
     "GOLD": "GOLD",
+    "XAUT": "GOLD",
+    "GLD": "GOLD",
+    "SILVER": "GOLD",
+    "CL": "COMMODITIES",
+    "NATGAS": "COMMODITIES",
+    "COPPER": "COMMODITIES",
+    "URANIUM": "COMMODITIES",
 }
+
+
+def get_correlation_group(symbol: str) -> str:
+    """Resolve correlation group for both primary ('BTC') and HIP-3 ('xyz:NVDA') symbols."""
+    upper = symbol.upper().strip()
+    base = upper.split(":", 1)[1].strip() if ":" in upper else upper
+    return CORRELATION_GROUPS.get(base, base)
 
 
 @dataclass
@@ -309,12 +338,11 @@ class DeterministicRiskEngine:
                 break
 
         # Correlation group limit
-        target_group = CORRELATION_GROUPS.get(symbol.upper(), symbol.upper())
+        target_group = get_correlation_group(symbol)
         same_group_count = sum(
             1
             for pos in open_positions
-            if CORRELATION_GROUPS.get(str(pos.get("symbol", "")).upper(), str(pos.get("symbol", "")).upper())
-            == target_group
+            if get_correlation_group(str(pos.get("symbol", ""))) == target_group
         )
         if same_group_count >= self.settings.max_correlated_positions:
             reasons.append(

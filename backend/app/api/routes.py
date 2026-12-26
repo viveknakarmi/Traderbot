@@ -55,6 +55,10 @@ from app.models.domain import (
 from app.schemas.api import (
     AutoPilotRequest,
     BacktestRequest,
+    ChartCandlePoint,
+    ChartDataResponse,
+    ChartPositionOverlay,
+    ChartTickerSummary,
     ClosePositionRequest,
     GeminiKeyRequest,
     GeminiKeyValidateResponse,
@@ -72,7 +76,7 @@ from app.schemas.api import (
     TradingModeRequest,
 )
 from app.services.autopilot import autopilot_worker
-from app.services.market_data import MarketDataService, SUPPORTED_INTERVALS
+from app.services.market_data import MarketDataService, SUPPORTED_INTERVALS, classify_asset
 from app.services.paper_trading import PaperTradingEngine
 from app.strategies.engine import DEFAULT_STRATEGY_PARAMS, candles_to_df, compute_rsi
 
@@ -522,6 +526,141 @@ def list_instruments(
             }
         )
     return {"count": len(out), "instruments": out}
+
+
+def _to_unix_seconds(dt: datetime) -> int:
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return int(dt.timestamp())
+
+
+@router.get("/market-data/chart", response_model=ChartDataResponse)
+def get_market_chart(
+    symbol: str = Query(default="BTC", min_length=1, max_length=32),
+    interval: str = Query(default="1h"),
+    limit: int = Query(default=200, ge=20, le=500),
+    live: bool = Query(default=True),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    _owner: dict = Depends(get_current_owner),
+):
+    """
+    Live OHLCV candlesticks + ticker + open/historical position overlays for charting.
+    Fetches fresh candles from Hyperliquid when `live=true`, falling back to stored DB candles.
+    """
+    if interval not in SUPPORTED_INTERVALS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported interval '{interval}'. Allowed: {list(SUPPORTED_INTERVALS)}",
+        )
+
+    sym = symbol.strip()
+    mds = MarketDataService(db, settings)
+    candles_out: list[ChartCandlePoint] = []
+
+    if live:
+        try:
+            raw_live = mds.client.fetch_candles(sym, interval=interval, lookback_bars=limit)
+            for c in raw_live[-limit:]:
+                ot: datetime = c["open_time"]
+                candles_out.append(
+                    ChartCandlePoint(
+                        time=_to_unix_seconds(ot),
+                        open_time=ot.isoformat(),
+                        open=float(c["open"]),
+                        high=float(c["high"]),
+                        low=float(c["low"]),
+                        close=float(c["close"]),
+                        volume=float(c["volume"]),
+                    )
+                )
+        except Exception:
+            candles_out = []
+
+    if not candles_out:
+        stored = mds.get_candles(sym, interval=interval, limit=limit)
+        for c in stored:
+            ot_dt = datetime.fromisoformat(str(c["open_time"]))
+            candles_out.append(
+                ChartCandlePoint(
+                    time=_to_unix_seconds(ot_dt),
+                    open_time=str(c["open_time"]),
+                    open=float(c["open"]),
+                    high=float(c["high"]),
+                    low=float(c["low"]),
+                    close=float(c["close"]),
+                    volume=float(c["volume"]),
+                )
+            )
+
+    snap = mds.get_latest_snapshot(sym)
+    last_price: Optional[float] = None
+    if candles_out:
+        last_price = candles_out[-1].close
+    if last_price is None and snap and snap.get("mid_price"):
+        last_price = float(snap["mid_price"])
+
+    change_pct: Optional[float] = None
+    period_high: Optional[float] = None
+    period_low: Optional[float] = None
+    if candles_out:
+        first_open = candles_out[0].open
+        if first_open > 0 and last_price is not None:
+            change_pct = round(((last_price - first_open) / first_open) * 100.0, 2)
+        period_high = max(c.high for c in candles_out)
+        period_low = min(c.low for c in candles_out)
+
+    ticker = ChartTickerSummary(
+        price=last_price,
+        change_pct=change_pct,
+        period_high=period_high,
+        period_low=period_low,
+        volume_24h=float(snap["volume_24h"]) if snap and snap.get("volume_24h") is not None else None,
+        funding_rate=float(snap["funding_rate"]) if snap and snap.get("funding_rate") is not None else None,
+        spread_bps=float(snap["spread_bps"]) if snap and snap.get("spread_bps") is not None else None,
+        observed_at=str(snap["observed_at"]) if snap and snap.get("observed_at") else (candles_out[-1].open_time if candles_out else None),
+    )
+
+    pos_rows = (
+        db.execute(
+            select(PositionRecord)
+            .where(PositionRecord.symbol == sym)
+            .order_by(desc(PositionRecord.opened_at))
+            .limit(50)
+        )
+        .scalars()
+        .all()
+    )
+    positions_out = [
+        ChartPositionOverlay(
+            position_uid=p.position_uid,
+            symbol=p.symbol,
+            side=p.side,
+            status=p.status,
+            entry_price=p.entry_price,
+            current_price=p.current_price,
+            stop_loss=p.stop_loss,
+            take_profit=p.take_profit,
+            quantity=p.quantity,
+            realised_pnl=p.realised_pnl,
+            unrealised_pnl=p.unrealised_pnl,
+            close_reason=p.close_reason,
+            opened_at=p.opened_at.isoformat(),
+            opened_ts=_to_unix_seconds(p.opened_at),
+            closed_at=p.closed_at.isoformat() if p.closed_at else None,
+            closed_ts=_to_unix_seconds(p.closed_at) if p.closed_at else None,
+        )
+        for p in pos_rows
+    ]
+
+    return ChartDataResponse(
+        symbol=sym,
+        interval=interval,
+        asset_class=classify_asset(sym),
+        ticker=ticker,
+        candles=candles_out,
+        positions=positions_out,
+    )
 
 
 @router.get("/market-data/watch")

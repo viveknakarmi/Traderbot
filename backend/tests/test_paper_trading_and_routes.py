@@ -171,6 +171,27 @@ def test_all_new_api_endpoints_and_byok_key_lifecycle():
         assert csv_resp.headers.get("x-content-type-options") == "nosniff"
         assert "net_realised_pnl_usd" in csv_resp.text
 
+        # Candlestick chart endpoint (offline/stored mode + invalid interval validation)
+        chart_1h = client.get("/api/market-data/chart?symbol=BTC&interval=1h&live=false", headers=headers)
+        assert chart_1h.status_code == 200
+        chart_body = chart_1h.json()
+        assert chart_body["symbol"] == "BTC"
+        assert chart_body["interval"] == "1h"
+        assert chart_body["asset_class"] == "CRYPTO"
+        assert isinstance(chart_body["candles"], list)
+        assert isinstance(chart_body["positions"], list)
+
+        chart_1d = client.get("/api/market-data/chart?symbol=xyz:NVDA&interval=1d&live=false", headers=headers)
+        assert chart_1d.status_code == 200
+        assert chart_1d.json()["asset_class"] == "EQUITY_PERP"
+
+        chart_1w = client.get("/api/market-data/chart?symbol=xyz:GOLD&interval=1w&live=false", headers=headers)
+        assert chart_1w.status_code == 200
+        assert chart_1w.json()["asset_class"] == "GOLD"
+
+        chart_bad = client.get("/api/market-data/chart?symbol=BTC&interval=99m&live=false", headers=headers)
+        assert chart_bad.status_code == 400
+
 
 def test_login_rate_limiting_returns_429():
     with TestClient(app) as client:

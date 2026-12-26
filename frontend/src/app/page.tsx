@@ -28,9 +28,11 @@ import {
   YAxis,
 } from "recharts";
 import { apiRequest } from "@/lib/api";
+import { CandlestickChart } from "@/components/CandlestickChart";
 
 type TabId =
   | "overview"
+  | "charts"
   | "agents"
   | "pipeline"
   | "positions"
@@ -80,8 +82,8 @@ function fmtLocalTime(iso: string | null | undefined): string {
 const AGENT_ROLES: Record<string, string> = {
   BOSS: "Fund Manager — Supervises the team & runs scheduled scans",
   HUNTER: "Crypto Scout — Watches 10 major cryptocurrencies for setups",
-  ORACLE: "Stock Scout — Checks for equity perpetuals (NVDA, TSLA, AAPL)",
-  MINER: "Gold Scout — Watches gold (PAXG) for setups",
+  ORACLE: "Stock Scout — Watches US stock perpetuals on Hyperliquid HIP-3 (NVDA, TSLA, AAPL, MSFT, etc.)",
+  MINER: "Commodities Scout — Watches gold, silver, oil & metals (PAXG, xyz:GOLD, xyz:SILVER, xyz:CL)",
   GUARD: "Math Skeptic — Checks fees, slippage & expected profit",
   JUDGE: "Debate Referee — Runs a Bull vs. Bear courtroom debate",
   BANKER: "Money Manager — Sizes each bet safely (max 0.25% risk)",
@@ -110,10 +112,10 @@ function describeAgentPlainEnglish(ag: any): string {
       ? "Completed a full market scan. No strong setups were found this cycle, so the team stayed safely in cash."
       : `Completed a full cycle: ${total} setup(s) found — ${exec} traded, ${rej} rejected by safety checks.`;
   }
-  if (name === "ORACLE" && ag.status === "SKIPPED") {
-    return "Checked Hyperliquid for stock perpetuals — none are listed on this exchange, so safely skipped instead of guessing.";
-  }
-  if (name === "HUNTER" || name === "MINER") {
+  if (name === "HUNTER" || name === "ORACLE" || name === "MINER") {
+    if (ag.status === "SKIPPED" && name === "ORACLE") {
+      return "Waiting for stock perpetual sync — click 'Sync' to load Hyperliquid HIP-3 stocks (NVDA, TSLA, AAPL).";
+    }
     if (ag.last_task === "generate_proposal") {
       return `Found a potential setup on ${ag.symbol || "an asset"} and sent it to GUARD for independent risk math.`;
     }
@@ -165,6 +167,7 @@ export default function TradingTerminalPage() {
   const [usersList, setUsersList] = useState<any[]>([]);
 
   const [tab, setTab] = useState<TabId>("overview");
+  const [chartSymbol, setChartSymbol] = useState<string>("BTC");
   const [loading, setLoading] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -400,7 +403,8 @@ export default function TradingTerminalPage() {
         body: { interval: "1h" },
       });
       if (res.status === "STARTED") {
-        setBanner("9-agent pipeline is running in the background (scanning 11 markets with AI). Refreshing automatically in ~15–30s...");
+        const marketCount = marketWatch.length || 34;
+        setBanner(`9-agent pipeline is running in the background (scanning ${marketCount} markets with AI). Refreshing automatically in ~15–30s...`);
         setTimeout(() => { refreshAll(); }, 12000);
         setTimeout(() => { refreshAll(); }, 28000);
       } else {
@@ -742,8 +746,14 @@ export default function TradingTerminalPage() {
   const acct = overview?.account;
   const ctrl = overview?.controls;
 
+  const openChartForSymbol = useCallback((sym: string) => {
+    setChartSymbol(sym);
+    setTab("charts");
+  }, []);
+
   const navItems: { id: TabId; label: string; icon: React.ReactNode }[] = [
     { id: "overview", label: "Overview", icon: <Activity className="w-4 h-4" /> },
+    { id: "charts", label: "Charts", icon: <BarChart3 className="w-4 h-4" /> },
     { id: "agents", label: "Agents (9)", icon: <Bot className="w-4 h-4" /> },
     { id: "pipeline", label: "Trade Pipeline", icon: <GitBranch className="w-4 h-4" /> },
     { id: "positions", label: "Positions", icon: <Layers className="w-4 h-4" /> },
@@ -970,7 +980,16 @@ export default function TradingTerminalPage() {
                   ) : (
                     marketWatch.map((m) => (
                       <tr key={m.symbol} className="hover:bg-slate-900/50">
-                        <td className="p-3 font-bold text-white">{m.symbol}</td>
+                        <td className="p-3 font-bold text-white">
+                          <button
+                            type="button"
+                            onClick={() => openChartForSymbol(m.symbol)}
+                            className="hover:text-sky-400 underline decoration-slate-700 hover:decoration-sky-400 underline-offset-2 transition"
+                            title={`Open ${m.symbol} candlestick chart`}
+                          >
+                            {m.symbol}
+                          </button>
+                        </td>
                         <td className="p-3 text-slate-400">{m.asset_class}</td>
                         <td className="p-3 text-white font-semibold">
                           {m.mid_price ? `$${Number(m.mid_price).toLocaleString(undefined, { maximumFractionDigits: 4 })}` : "—"}
@@ -1252,6 +1271,18 @@ export default function TradingTerminalPage() {
         })()}
 
         {/* TAB 4: POSITIONS */}
+        {tab === "charts" && token && (
+          <CandlestickChart
+            token={token}
+            symbol={chartSymbol}
+            onSymbolChange={setChartSymbol}
+            availableSymbols={marketWatch.map((m) => ({
+              symbol: String(m.symbol),
+              asset_class: String(m.asset_class || "CRYPTO"),
+            }))}
+          />
+        )}
+
         {tab === "positions" && (
           <div className="rounded-xl border border-slate-800 bg-[#101722] overflow-x-auto">
             <table className="w-full min-w-[700px] text-left text-xs">
@@ -1279,7 +1310,16 @@ export default function TradingTerminalPage() {
                 ) : (
                   positions.map((pos) => (
                     <tr key={pos.position_uid} className="hover:bg-slate-900/50">
-                      <td className="p-3 font-bold text-white">{pos.symbol}</td>
+                      <td className="p-3 font-bold text-white">
+                        <button
+                          type="button"
+                          onClick={() => openChartForSymbol(pos.symbol)}
+                          className="hover:text-sky-400 underline decoration-slate-700 hover:decoration-sky-400 underline-offset-2 transition"
+                          title={`View ${pos.symbol} chart & position levels`}
+                        >
+                          {pos.symbol}
+                        </button>
+                      </td>
                       <td className={`p-3 font-bold ${pos.side === "LONG" ? "text-emerald-400" : "text-red-400"}`}>{pos.side}</td>
                       <td className="p-3"><StatusPill status={pos.status} /></td>
                       <td className="p-3">{pos.entry_price} / {pos.current_price}</td>

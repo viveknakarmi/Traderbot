@@ -15,7 +15,7 @@ from app.core.logging import get_logger
 from app.core.security import hash_payload
 from app.execution.service import IsolatedExecutionService
 from app.models.domain import Instrument, StrategyConfig, TradeProposal
-from app.risk.engine import CORRELATION_GROUPS, DeterministicRiskEngine
+from app.risk.engine import DeterministicRiskEngine, get_correlation_group
 from app.services.market_data import MarketDataService
 from app.services.paper_trading import PaperTradingEngine
 from app.strategies.engine import DEFAULT_STRATEGY_PARAMS, QuantitativeStrategyEngine
@@ -238,11 +238,11 @@ class MultiAgentTradingPipeline:
         gross_loss = sizing.quantity * stop_dist
         expected_value_usd = (conservative_win_prob * gross_win) - (loss_prob * gross_loss) - total_costs
 
-        target_group = CORRELATION_GROUPS.get(proposal.symbol.upper(), proposal.symbol.upper())
+        target_group = get_correlation_group(proposal.symbol)
         correlated_open = [
             p.symbol
             for p in open_positions
-            if CORRELATION_GROUPS.get(p.symbol.upper(), p.symbol.upper()) == target_group
+            if get_correlation_group(p.symbol) == target_group
         ]
         concentration_pct = (sizing.notional_usd / acct.equity * 100.0) if acct.equity > 0 else 100.0
 
