@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import math
 import time
 from typing import Any, Optional
@@ -183,13 +182,13 @@ class HyperliquidMarketDataClient:
                     continue
                 o = float(item["o"])
                 h = float(item["h"])
-                l = float(item["l"])
+                low = float(item["l"])
                 c = float(item["c"])
                 v = float(item["v"])
                 n = int(item.get("n", 0))
-                if not all(_is_valid_positive(x) for x in (o, h, l, c)):
+                if not all(_is_valid_positive(x) for x in (o, h, low, c)):
                     continue
-                if h < l or h < max(o, c) or l > min(o, c) or v < 0:
+                if h < low or h < max(o, c) or low > min(o, c) or v < 0:
                     continue
                 seen_open_times.add(t_open)
                 validated.append(
@@ -198,7 +197,7 @@ class HyperliquidMarketDataClient:
                         "close_time": datetime.fromtimestamp(t_close / 1000.0, tz=timezone.utc),
                         "open": o,
                         "high": h,
-                        "low": l,
+                        "low": low,
                         "close": c,
                         "volume": v,
                         "trade_count": n,
@@ -386,7 +385,7 @@ class MarketDataService:
             .all()
         )
         gaps: list[dict] = []
-        for prev, curr in zip(rows, rows[1:]):
+        for prev, curr in zip(rows, rows[1:], strict=False):
             delta = (curr.open_time - prev.open_time).total_seconds()
             if delta > expected_secs * 1.5:
                 gaps.append(
@@ -435,7 +434,7 @@ class MarketDataService:
         }
 
     def get_candles(self, symbol: str, interval: str = "1h", limit: int = 200) -> list[dict]:
-        rows = (
+        rows = list(
             self.db.execute(
                 select(Candle)
                 .where(Candle.symbol == symbol, Candle.interval == interval)

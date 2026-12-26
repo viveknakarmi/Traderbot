@@ -134,7 +134,18 @@ class QuantitativeStrategyEngine:
         last_slow = _safe_float(ema_slow.iloc[-1])
         prev_fast = _safe_float(ema_fast.iloc[-2])
         last_atr = _safe_float(atr.iloc[-1])
-        if not all(v is not None and v > 0 for v in (last_close, last_fast, last_slow, prev_fast, last_atr)):
+        if (
+            last_close is None
+            or last_fast is None
+            or last_slow is None
+            or prev_fast is None
+            or last_atr is None
+            or last_close <= 0
+            or last_fast <= 0
+            or last_slow <= 0
+            or prev_fast <= 0
+            or last_atr <= 0
+        ):
             return None
 
         atr_pct = last_atr / last_close
@@ -211,7 +222,15 @@ class QuantitativeStrategyEngine:
         last_ma = _safe_float(ma.iloc[-1])
         last_std = _safe_float(std.iloc[-1])
         last_atr = _safe_float(atr.iloc[-1])
-        if not all(v is not None for v in (last_close, last_rsi, last_ma, last_std, last_atr)) or last_std <= 0 or last_atr <= 0:
+        if (
+            last_close is None
+            or last_rsi is None
+            or last_ma is None
+            or last_std is None
+            or last_atr is None
+            or last_std <= 0
+            or last_atr <= 0
+        ):
             return None
 
         # Trend regime filter: avoid fading strong runaway trends
@@ -288,7 +307,14 @@ class QuantitativeStrategyEngine:
         last_vol = _safe_float(df["volume"].iloc[-1])
         avg_vol = _safe_float(df["volume"].iloc[-vol_win - 1 : -1].mean())
         last_atr = _safe_float(atr.iloc[-1])
-        if not all(v is not None for v in (last_close, last_vol, avg_vol, last_atr)) or avg_vol <= 0 or last_atr <= 0:
+        if (
+            last_close is None
+            or last_vol is None
+            or avg_vol is None
+            or last_atr is None
+            or avg_vol <= 0
+            or last_atr <= 0
+        ):
             return None
 
         vol_ratio = last_vol / avg_vol

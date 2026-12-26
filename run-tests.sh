@@ -4,16 +4,26 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT_DIR"
 
-echo "=== Stage 1: Python Syntax Check ==="
-find backend/app -name "*.py" -exec backend/.venv/bin/python -m py_compile {} +
-echo "OK: Python syntax clean."
+echo "=== Stage 1: Backend Lint (ruff) ==="
+(cd backend && .venv/bin/ruff check app tests)
 
-echo "=== Stage 2: Backend Pytest Suite ==="
+echo "=== Stage 2: Backend Static Types (mypy) ==="
+(cd backend && .venv/bin/mypy app)
+
+echo "=== Stage 3: API Contract Drift Check (OpenAPI -> TS) ==="
+backend/.venv/bin/python scripts/sync-api-types.py --check
+
+echo "=== Stage 4: Frontend Strict TypeScript Check ==="
+(cd frontend && npx tsc --noEmit)
+
+echo "=== Stage 5: Backend Pytest & Architecture Invariants ==="
 (cd backend && PYTHONPATH=. .venv/bin/pytest -v)
 
-echo "=== Stage 3: Frontend Next.js Production Build ==="
+echo "=== Stage 6: Shell Syntax & Security Guards ==="
+bash -n start-trading-fund.sh scripts/security-check.sh run-tests.sh
+./scripts/security-check.sh
+
+echo "=== Stage 7: Frontend Next.js Production Build ==="
 (cd frontend && npm run build)
 
-echo "=== Stage 4: Shell Script Syntax Check ==="
-bash -n start-trading-fund.sh scripts/security-check.sh run-tests.sh
-echo "ALL TEST STAGES PASSED."
+echo "ALL VERIFICATION STAGES PASSED."

@@ -18,7 +18,7 @@ from app.models.domain import Instrument, StrategyConfig, TradeProposal
 from app.risk.engine import CORRELATION_GROUPS, DeterministicRiskEngine
 from app.services.market_data import MarketDataService
 from app.services.paper_trading import PaperTradingEngine
-from app.strategies.engine import DEFAULT_STRATEGY_PARAMS, QuantitativeStrategyEngine, StrategySignal
+from app.strategies.engine import DEFAULT_STRATEGY_PARAMS, QuantitativeStrategyEngine
 
 logger = get_logger(__name__)
 
@@ -329,7 +329,7 @@ class MultiAgentTradingPipeline:
             ),
             user_payload=judge_context,
         )
-        bull_case = bull_llm if isinstance(bull_llm, dict) and "argument" in bull_llm else {
+        bull_case: dict[str, Any] = bull_llm if isinstance(bull_llm, dict) and "argument" in bull_llm else {
             "argument": (
                 f"{proposal.strategy_name} produced a structured {proposal.side} setup on {proposal.symbol} "
                 f"with R:R={guard.get('risk_reward_ratio', 0):.2f} and positive conservative EV=${guard.get('expected_value_usd', 0):.2f}."
@@ -367,7 +367,7 @@ class MultiAgentTradingPipeline:
             ),
             user_payload={**judge_context, "detected_risks": bear_risks},
         )
-        bear_case = bear_llm if isinstance(bear_llm, dict) and "argument" in bear_llm else {
+        bear_case: dict[str, Any] = bear_llm if isinstance(bear_llm, dict) and "argument" in bear_llm else {
             "argument": (
                 f"Adversarial review of {proposal.symbol} {proposal.side} identified {len(bear_risks)} structural risk factor(s)."
                 if bear_risks
@@ -559,10 +559,14 @@ class MultiAgentTradingPipeline:
         if snap is None or snap["is_stale"]:
             return self._reject_proposal(proposal, "SNIPER", "Stale or missing price at execution time.")
 
+        ticket = proposal.banker_ticket_json
+        if not isinstance(ticket, dict):
+            return self._reject_proposal(proposal, "SNIPER", "Missing BANKER trade ticket at execution time.")
+
         proposal.state = transition_proposal_state(proposal.state, ProposalState.EXECUTING).value
         self.db.commit()
         try:
-            res = self.sniper.execute_ticket(proposal.banker_ticket_json, live_market_price=snap["mid_price"])
+            res = self.sniper.execute_ticket(ticket, live_market_price=snap["mid_price"])
             proposal.execution_result_json = res
             proposal.state = transition_proposal_state(proposal.state, ProposalState.COMPLETED).value
             self.db.commit()

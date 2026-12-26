@@ -1,3 +1,5 @@
+export type * from "./api-types.generated";
+
 // Use same-origin /api proxy by default so Cloudflare Quick Tunnels & LAN access work with zero CORS issues.
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
 

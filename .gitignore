@@ -12,6 +12,8 @@ __pycache__/
 *.py[cod]
 *$py.class
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 .coverage
 htmlcov/
 *.db
@@ -23,6 +25,7 @@ frontend/node_modules/
 frontend/.next/
 frontend/out/
 frontend/.turbo/
+*.tsbuildinfo
 npm-debug.log*
 
 # Logs, backups & OS

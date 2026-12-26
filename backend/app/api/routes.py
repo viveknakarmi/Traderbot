@@ -8,7 +8,6 @@ from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
@@ -45,17 +44,32 @@ from app.models.domain import (
     AuditEvent,
     BacktestRun,
     EncryptedSecret,
-    Instrument,
-    MarketSnapshot,
-    OrderRecord,
     PositionRecord,
     ReportRecord,
     RiskEvent,
     SetupToken,
     StrategyConfig,
-    SystemControl,
     TradeProposal,
     UserAccount,
+)
+from app.schemas.api import (
+    AutoPilotRequest,
+    BacktestRequest,
+    ClosePositionRequest,
+    GeminiKeyRequest,
+    GeminiKeyValidateResponse,
+    HealthResponse,
+    InviteUserRequest,
+    KillSwitchRequest,
+    LoginRequest,
+    MfaCodeRequest,
+    MfaDisableRequest,
+    MfaVerifyRequest,
+    RunPipelineRequest,
+    SetupPasskeyRequest,
+    StrategyUpdateRequest,
+    SyncCandlesRequest,
+    TradingModeRequest,
 )
 from app.services.autopilot import autopilot_worker
 from app.services.market_data import MarketDataService, SUPPORTED_INTERVALS
@@ -66,89 +80,9 @@ router = APIRouter(prefix="/api")
 
 
 # ------------------------------------------------------------------
-# Request Schemas
-# ------------------------------------------------------------------
-class LoginRequest(BaseModel):
-    username: str
-    password: str
-
-
-class SyncCandlesRequest(BaseModel):
-    symbols: list[str] = Field(default_factory=list)
-    interval: str = "1h"
-    lookback_bars: int = Field(default=200, ge=50, le=1000)
-
-
-class RunPipelineRequest(BaseModel):
-    interval: str = "1h"
-
-
-class BacktestRequest(BaseModel):
-    symbol: str = "BTC"
-    strategy_name: Literal["trend_following", "mean_reversion", "momentum_breakout"] = "trend_following"
-    interval: str = "1h"
-    initial_equity: float = Field(default=10000.0, gt=0)
-    params: Optional[dict[str, Any]] = None
-
-
-class KillSwitchRequest(BaseModel):
-    active: bool
-    reason: str = "Owner manual toggle"
-
-
-class AutoPilotRequest(BaseModel):
-    enabled: bool
-    sync_interval_seconds: Optional[int] = Field(default=None, ge=15, le=3600)
-    pipeline_interval_seconds: Optional[int] = Field(default=None, ge=60, le=14400)
-
-
-class TradingModeRequest(BaseModel):
-    mode: Literal["PAPER", "TESTNET", "LIVE"]
-    owner_confirmation: str = ""
-
-
-class StrategyUpdateRequest(BaseModel):
-    enabled: bool
-    parameters: Optional[dict[str, Any]] = None
-
-
-class ClosePositionRequest(BaseModel):
-    exit_price: Optional[float] = None
-    reason: str = "OWNER_MANUAL_CLOSE"
-
-
-class GeminiKeyRequest(BaseModel):
-    api_key: str
-
-
-class MfaVerifyRequest(BaseModel):
-    mfa_token: str
-    code: str
-
-
-class MfaCodeRequest(BaseModel):
-    code: str
-
-
-class MfaDisableRequest(BaseModel):
-    password: str
-    code: str
-
-
-class InviteUserRequest(BaseModel):
-    username: str = Field(min_length=3, max_length=48)
-    role: Literal["owner", "member"] = "member"
-
-
-class SetupPasskeyRequest(BaseModel):
-    token: str
-    passkey: str = Field(min_length=8, max_length=128)
-
-
-# ------------------------------------------------------------------
 # Public Health & Auth
 # ------------------------------------------------------------------
-@router.get("/health")
+@router.get("/health", response_model=HealthResponse)
 def health_check(db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
     sniper = IsolatedExecutionService(db, settings)
     exec_health = sniper.health_check()
@@ -1179,7 +1113,7 @@ def update_strategy_config(
     return {"strategy_name": row.strategy_name, "enabled": row.enabled, "parameters": row.parameters_json}
 
 
-@router.post("/settings/test-gemini-key")
+@router.post("/settings/test-gemini-key", response_model=GeminiKeyValidateResponse)
 def test_gemini_key(
     payload: GeminiKeyRequest,
     _owner: dict = Depends(get_current_owner),
@@ -1193,10 +1127,10 @@ def test_gemini_key(
         )
     try:
         models = list_live_gemini_models(api_key, bypass_cache=True)
-    except PermissionError:
-        raise HTTPException(status_code=401, detail="Gemini API key was rejected by Google (401/403).")
-    except Exception:
-        raise HTTPException(status_code=502, detail="Could not verify Gemini key with upstream API.")
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail="Gemini API key was rejected by Google (401/403).") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Could not verify Gemini key with upstream API.") from exc
     if not models:
         raise HTTPException(status_code=400, detail="Key authenticated, but no Gemini Flash generateContent models are enabled.")
     return {"valid": True, "models_discovered": len(models), "top_models": models[:6]}

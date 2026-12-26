@@ -25,7 +25,7 @@ def _generate_synthetic_candles(n: int = 240) -> list[dict]:
         o = price
         c = max(50.0, price + drift)
         h = max(o, c) + 8.0
-        l = max(10.0, min(o, c) - 8.0)
+        low = max(10.0, min(o, c) - 8.0)
         vol = 1000.0 + (600.0 if i % 7 == 0 else 0.0)
         candles.append(
             {
@@ -33,7 +33,7 @@ def _generate_synthetic_candles(n: int = 240) -> list[dict]:
                 "close_time": t_close.isoformat(),
                 "open": o,
                 "high": h,
-                "low": l,
+                "low": low,
                 "close": c,
                 "volume": vol,
             }

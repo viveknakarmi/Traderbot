@@ -9,7 +9,7 @@ from app.agents.scribe import ScribeAgent
 from app.agents.state_machine import InvalidStateTransitionError, ProposalState, transition_proposal_state
 from app.core.config import Settings
 from app.db.session import Base
-from app.models.domain import AuditEvent, Candle, Instrument, MarketSnapshot, PositionRecord, TradeProposal
+from app.models.domain import AuditEvent, Candle, Instrument, MarketSnapshot, PositionRecord
 
 
 @pytest.fixture
@@ -55,7 +55,7 @@ def _seed_trending_candles(db, symbol: str = "BTC", bars: int = 80):
         o = price
         c = price + step
         h = max(o, c) + 120.0
-        l = min(o, c) - 80.0
+        low = min(o, c) - 80.0
         vol = 5000.0 if i == bars - 1 else 1200.0
         db.add(
             Candle(
@@ -65,7 +65,7 @@ def _seed_trending_candles(db, symbol: str = "BTC", bars: int = 80):
                 close_time=t_close,
                 open=o,
                 high=h,
-                low=l,
+                low=low,
                 close=c,
                 volume=vol,
                 trade_count=200,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from datetime import datetime, timezone
 import time
 from typing import Any, Optional
@@ -50,10 +51,8 @@ class AutoPilotWorker:
             self._stop_event.set()
         if self._task and not self._task.done():
             self._task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await self._task
-            except asyncio.CancelledError:
-                pass
 
     def configure(
         self,
@@ -164,10 +163,8 @@ class AutoPilotWorker:
                 self.last_error = str(exc)
                 logger.warning("autopilot_loop_error", error=str(exc))
 
-            try:
+            with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._stop_event.wait(), timeout=5.0)
-            except asyncio.TimeoutError:
-                pass
 
 
 autopilot_worker = AutoPilotWorker()

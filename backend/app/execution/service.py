@@ -3,13 +3,14 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy import select
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.agents.scribe import ScribeAgent
 from app.core.config import Settings, get_settings
 from app.core.logging import get_logger
 from app.models.domain import OrderRecord, SystemControl
+from app.schemas.trading import BankerTradeTicket
 from app.services.paper_trading import PaperTradingEngine
 
 logger = get_logger(__name__)
@@ -52,43 +53,17 @@ class IsolatedExecutionService:
             "live_trading_enabled": bool(ctrl.live_trading_enabled and self.settings.enable_live_trading),
         }
 
-    def validate_ticket_independently(self, ticket: dict[str, Any]) -> None:
-        required_fields = (
-            "proposal_uid",
-            "symbol",
-            "side",
-            "order_type",
-            "entry_price",
-            "stop_loss",
-            "take_profit",
-            "quantity",
-            "effective_leverage",
-            "risk_amount_usd",
-            "banker_approved",
-        )
-        for field in required_fields:
-            if field not in ticket or ticket[field] is None:
-                raise ExecutionSecurityError(f"SNIPER rejected ticket: missing required field '{field}'.")
-        if not ticket.get("banker_approved"):
-            raise ExecutionSecurityError("SNIPER rejected ticket: not approved by BANKER.")
+    def validate_ticket_independently(self, ticket: dict[str, Any]) -> BankerTradeTicket:
+        try:
+            validated = BankerTradeTicket.model_validate(ticket)
+        except ValidationError as exc:
+            raise ExecutionSecurityError(f"SNIPER rejected ticket: {exc.errors()[0]['msg']}") from exc
 
-        side = str(ticket["side"]).upper()
-        entry = float(ticket["entry_price"])
-        sl = float(ticket["stop_loss"])
-        tp = float(ticket["take_profit"])
-        qty = float(ticket["quantity"])
-        lev = float(ticket["effective_leverage"])
-
-        if qty <= 0 or entry <= 0 or sl <= 0 or tp <= 0:
-            raise ExecutionSecurityError("SNIPER rejected ticket: non-positive price or quantity.")
-        if side == "LONG" and not (sl < entry < tp):
-            raise ExecutionSecurityError("SNIPER rejected ticket: invalid LONG SL/entry/TP ordering.")
-        if side == "SHORT" and not (tp < entry < sl):
-            raise ExecutionSecurityError("SNIPER rejected ticket: invalid SHORT TP/entry/SL ordering.")
-        if lev > self.settings.max_leverage + 1e-6:
+        if validated.effective_leverage > self.settings.max_leverage + 1e-6:
             raise ExecutionSecurityError(
-                f"SNIPER rejected ticket: leverage {lev}x exceeds hard limit {self.settings.max_leverage}x."
+                f"SNIPER rejected ticket: leverage {validated.effective_leverage}x exceeds hard limit {self.settings.max_leverage}x."
             )
+        return validated
 
     def _verify_live_gates(self, ctrl: SystemControl) -> None:
         if not self.settings.enable_live_trading:

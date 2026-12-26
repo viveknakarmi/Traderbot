@@ -1,14 +1,12 @@
-from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 from app.core.config import Settings, get_settings
-from app.core.security import create_access_token
 from app.db.session import Base
 from app.main import app
-from app.models.domain import PositionRecord, RiskEvent, SystemControl
+from app.models.domain import RiskEvent, SystemControl
 from app.services.paper_trading import PaperTradingEngine
 
 
