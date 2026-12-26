@@ -180,6 +180,12 @@ export default function TradingTerminalPage() {
   const [auditActor, setAuditActor] = useState("");
   const [auditSymbol, setAuditSymbol] = useState("");
 
+  // Trade Pipeline filter & sort
+  const [pipeStateFilter, setPipeStateFilter] = useState<string>("ALL");
+  const [pipeSymbolFilter, setPipeSymbolFilter] = useState<string>("ALL");
+  const [pipeStrategyFilter, setPipeStrategyFilter] = useState<string>("ALL");
+  const [pipeSortBy, setPipeSortBy] = useState<string>("NEWEST");
+
   useEffect(() => {
     if (typeof window !== "undefined") {
       const saved = localStorage.getItem("tf_token");
@@ -269,7 +275,7 @@ export default function TradingTerminalPage() {
       const [ov, ag, pr, pos, perf, bts, aud, setg, reps, mw, ap, me] = await Promise.all([
         apiRequest<any>("/api/overview", { token }),
         apiRequest<any>("/api/agents/status", { token }),
-        apiRequest<any>("/api/proposals?limit=50", { token }),
+        apiRequest<any>("/api/proposals?limit=150", { token }),
         apiRequest<any>("/api/positions", { token }),
         apiRequest<any>("/api/performance", { token }),
         apiRequest<any>("/api/backtests", { token }),
@@ -1057,14 +1063,102 @@ export default function TradingTerminalPage() {
         )}
 
         {/* TAB 3: TRADE PIPELINE */}
-        {tab === "pipeline" && (
+        {tab === "pipeline" && (() => {
+          const uniqueSymbols = Array.from(new Set(proposals.map((p) => p.symbol))).sort();
+          const uniqueStrategies = Array.from(new Set(proposals.map((p) => p.strategy_name))).sort();
+          const completedCount = proposals.filter((p) => p.state === "COMPLETED").length;
+          const rejectedCount = proposals.filter((p) => p.state === "REJECTED").length;
+
+          const filtered = proposals
+            .filter((p) => {
+              if (pipeStateFilter === "COMPLETED") return p.state === "COMPLETED";
+              if (pipeStateFilter === "REJECTED") return p.state === "REJECTED";
+              if (pipeStateFilter === "REJECTED_JUDGE") return p.state === "REJECTED" && p.rejected_by === "JUDGE";
+              if (pipeStateFilter === "REJECTED_RISK") return p.state === "REJECTED" && p.rejected_by === "RISK_ENGINE";
+              return true;
+            })
+            .filter((p) => pipeSymbolFilter === "ALL" || p.symbol === pipeSymbolFilter)
+            .filter((p) => pipeStrategyFilter === "ALL" || p.strategy_name === pipeStrategyFilter)
+            .sort((a, b) => {
+              if (pipeSortBy === "OLDEST") return new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
+              if (pipeSortBy === "APPROVED_FIRST") {
+                const aScore = a.state === "COMPLETED" ? 1 : 0;
+                const bScore = b.state === "COMPLETED" ? 1 : 0;
+                if (bScore !== aScore) return bScore - aScore;
+                return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+              }
+              if (pipeSortBy === "CONFIDENCE") return (b.confidence || 0) - (a.confidence || 0);
+              if (pipeSortBy === "RR") return (b.proposed_rr || 0) - (a.proposed_rr || 0);
+              return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+            });
+
+          return (
           <div className="space-y-4">
-            {proposals.length === 0 ? (
+            {/* Filter & Sort Toolbar */}
+            <div className="rounded-xl border border-slate-800 bg-[#101722] p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: "ALL", label: `All (${proposals.length})` },
+                  { id: "COMPLETED", label: `Approved / Traded (${completedCount})` },
+                  { id: "REJECTED", label: `Rejected (${rejectedCount})` },
+                  { id: "REJECTED_JUDGE", label: "Killed by JUDGE" },
+                  { id: "REJECTED_RISK", label: "Blocked by RISK" },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    onClick={() => setPipeStateFilter(opt.id)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition ${
+                      pipeStateFilter === opt.id
+                        ? "bg-sky-500/20 text-sky-300 border-sky-500/50"
+                        : "bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <select
+                  value={pipeSymbolFilter}
+                  onChange={(e) => setPipeSymbolFilter(e.target.value)}
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                >
+                  <option value="ALL">All Coins</option>
+                  {uniqueSymbols.map((s) => (
+                    <option key={s} value={s}>{s}</option>
+                  ))}
+                </select>
+                <select
+                  value={pipeStrategyFilter}
+                  onChange={(e) => setPipeStrategyFilter(e.target.value)}
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                >
+                  <option value="ALL">All Strategies</option>
+                  {uniqueStrategies.map((st) => (
+                    <option key={st} value={st}>{st}</option>
+                  ))}
+                </select>
+                <select
+                  value={pipeSortBy}
+                  onChange={(e) => setPipeSortBy(e.target.value)}
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                >
+                  <option value="NEWEST">Sort: Newest First</option>
+                  <option value="APPROVED_FIRST">Sort: Approved First</option>
+                  <option value="OLDEST">Sort: Oldest First</option>
+                  <option value="CONFIDENCE">Sort: Highest Confidence</option>
+                  <option value="RR">Sort: Highest R:R</option>
+                </select>
+                <span className="text-slate-500 mono">Showing {filtered.length}</span>
+              </div>
+            </div>
+
+            {filtered.length === 0 ? (
               <div className="rounded-xl border border-slate-800 bg-[#101722] p-8 text-center text-xs text-slate-400">
-                No trade proposals yet. Click &quot;Sync Hyperliquid&quot; then &quot;Run Pipeline&quot; to evaluate live markets.
+                No proposals match your current filter.
               </div>
             ) : (
-              proposals.map((p) => (
+              filtered.map((p) => (
                 <div key={p.proposal_uid} className="rounded-xl border border-slate-800 bg-[#101722] p-5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-3">
@@ -1075,6 +1169,7 @@ export default function TradingTerminalPage() {
                       </span>
                       <span className="text-xs text-sky-400">{p.strategy_name}</span>
                       <span className="text-xs text-slate-400">by {p.source_agent}</span>
+                      <span className="text-[11px] text-slate-500 mono">{new Date(p.created_at).toLocaleString()}</span>
                     </div>
                     <StatusPill status={p.state} />
                   </div>
@@ -1117,7 +1212,8 @@ export default function TradingTerminalPage() {
               ))
             )}
           </div>
-        )}
+          );
+        })()}
 
         {/* TAB 4: POSITIONS */}
         {tab === "positions" && (
