@@ -741,14 +741,14 @@ export default function TradingTerminalPage() {
   return (
     <div className="min-h-screen flex flex-col bg-[#090d14] text-slate-200">
       {/* Top Bar */}
-      <header className="border-b border-slate-800 bg-[#0d131f] px-6 py-3 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-4">
+      <header className="border-b border-slate-800 bg-[#0d131f] px-3 sm:px-6 py-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
           <div className="flex items-center gap-2">
-            <ShieldAlert className="w-5 h-5 text-sky-400" />
-            <span className="font-semibold tracking-tight text-white">AI MULTI-AGENT TRADING FUND</span>
+            <ShieldAlert className="w-5 h-5 text-sky-400 shrink-0" />
+            <span className="font-semibold tracking-tight text-sm sm:text-base text-white">AI TRADING FUND</span>
           </div>
           <span
-            className={`px-2.5 py-0.5 rounded text-xs font-bold mono border ${
+            className={`px-2 py-0.5 rounded text-[11px] font-bold mono border ${
               ctrl?.trading_mode === "LIVE"
                 ? "bg-red-500/20 text-red-400 border-red-500/40"
                 : ctrl?.trading_mode === "TESTNET"
@@ -756,77 +756,79 @@ export default function TradingTerminalPage() {
                 : "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
             }`}
           >
-            MODE: {ctrl?.trading_mode || "PAPER"}
+            {ctrl?.trading_mode || "PAPER"}
           </span>
           <span
-            className={`px-2 py-0.5 rounded text-xs mono ${
+            className={`px-2 py-0.5 rounded text-[11px] mono ${
               overview?.system_health?.healthy ? "bg-emerald-500/10 text-emerald-400" : "bg-red-500/20 text-red-400"
             }`}
           >
-            {overview?.system_health?.healthy ? "ENGINE HEALTHY" : "ENGINE HALTED"}
+            {overview?.system_health?.healthy ? "HEALTHY" : "HALTED"}
           </span>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
           <button
             onClick={handleSyncMarketData}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition"
+            className="flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition"
           >
-            <Database className="w-3.5 h-3.5 text-sky-400" /> Sync Hyperliquid
+            <Database className="w-3.5 h-3.5 text-sky-400 shrink-0" /> <span>Sync</span>
           </button>
           <button
             onClick={handleRunPipeline}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-medium text-white transition"
+            className="flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-medium text-white transition"
           >
-            <Play className="w-3.5 h-3.5" /> Run Pipeline
+            <Play className="w-3.5 h-3.5 shrink-0" /> <span>Run Pipeline</span>
           </button>
           <button
             onClick={handleToggleAutopilot}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition border ${
+            className={`flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold transition border ${
               autopilot?.enabled
                 ? "bg-emerald-600/20 text-emerald-300 border-emerald-500/50"
                 : "bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700"
             }`}
             title="Automatically sync live prices every 60s and run the 9-agent paper pipeline every 15m"
           >
-            <Activity className={`w-3.5 h-3.5 ${autopilot?.enabled ? "animate-pulse text-emerald-400" : ""}`} />
-            {autopilot?.enabled ? "AUTO-PILOT: ON" : "AUTO-PILOT: OFF"}
+            <Activity className={`w-3.5 h-3.5 shrink-0 ${autopilot?.enabled ? "animate-pulse text-emerald-400" : ""}`} />
+            <span>{autopilot?.enabled ? "AUTO: ON" : "AUTO: OFF"}</span>
           </button>
           <button
             onClick={handleToggleKillSwitch}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition border ${
+            className={`flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold transition border ${
               ctrl?.kill_switch_active
                 ? "bg-red-600 text-white border-red-400 animate-pulse"
                 : "bg-red-950/60 hover:bg-red-900/80 text-red-300 border-red-800"
             }`}
           >
-            <AlertOctagon className="w-3.5 h-3.5" />
-            {ctrl?.kill_switch_active ? "KILL SWITCH ACTIVE" : "KILL SWITCH"}
+            <AlertOctagon className="w-3.5 h-3.5 shrink-0" />
+            <span>{ctrl?.kill_switch_active ? "KILLED" : "KILL SWITCH"}</span>
           </button>
-          <button
-            onClick={refreshAll}
-            disabled={loading}
-            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300"
-            title="Refresh"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
-          </button>
-          <button
-            onClick={handleLogout}
-            className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-400"
-          >
-            Sign Out
-          </button>
+          <div className="col-span-2 sm:col-span-1 flex items-center justify-end gap-2">
+            <button
+              onClick={refreshAll}
+              disabled={loading}
+              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300"
+              title="Refresh"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
+            </button>
+            <button
+              onClick={handleLogout}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-400"
+            >
+              Sign Out
+            </button>
+          </div>
         </div>
       </header>
 
       {/* Navigation */}
-      <nav className="border-b border-slate-800 bg-[#0b101a] px-6 flex items-center gap-1 overflow-x-auto">
+      <nav className="border-b border-slate-800 bg-[#0b101a] px-2 sm:px-6 flex items-center gap-1 overflow-x-auto">
         {navItems.map((item) => (
           <button
             key={item.id}
             onClick={() => setTab(item.id)}
-            className={`flex items-center gap-2 px-4 py-3 text-xs font-medium border-b-2 transition whitespace-nowrap ${
+            className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2.5 sm:py-3 text-xs font-medium border-b-2 transition whitespace-nowrap shrink-0 ${
               tab === item.id
                 ? "border-sky-400 text-sky-400 bg-sky-500/5"
                 : "border-transparent text-slate-400 hover:text-slate-200"
@@ -839,25 +841,25 @@ export default function TradingTerminalPage() {
       </nav>
 
       {/* Status Banners */}
-      <div className="px-6 pt-4 space-y-2">
+      <div className="px-3 sm:px-6 pt-3 sm:pt-4 space-y-2">
         {banner && (
-          <div className="rounded-lg bg-sky-500/10 border border-sky-500/30 px-4 py-2.5 text-xs text-sky-300">
+          <div className="rounded-lg bg-sky-500/10 border border-sky-500/30 px-3 sm:px-4 py-2.5 text-xs text-sky-300">
             {banner}
           </div>
         )}
         {errorMsg && (
-          <div className="rounded-lg bg-red-500/10 border border-red-500/30 px-4 py-2.5 text-xs text-red-400">
+          <div className="rounded-lg bg-red-500/10 border border-red-500/30 px-3 sm:px-4 py-2.5 text-xs text-red-400">
             Error: {errorMsg}
           </div>
         )}
       </div>
 
       {/* Main Content */}
-      <main className="flex-1 p-6 max-w-[1600px] w-full mx-auto space-y-6">
+      <main className="flex-1 p-3 sm:p-6 max-w-[1600px] w-full mx-auto space-y-5 sm:space-y-6">
         {/* TAB 1: OVERVIEW */}
         {tab === "overview" && (
           <div className="space-y-6">
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
               <MetricCard label="Account Equity" value={fmtUsd(acct?.equity)} sub={`Peak: ${fmtUsd(acct?.peak_equity)}`} />
               <MetricCard label="Available Balance" value={fmtUsd(acct?.available_balance)} sub={`Margin Used: ${fmtUsd(acct?.margin_used)}`} />
               <MetricCard
@@ -910,7 +912,7 @@ export default function TradingTerminalPage() {
                 </div>
                 <span className="text-[11px] mono text-slate-400">{marketWatch.length} tracked</span>
               </div>
-              <table className="w-full text-left text-xs">
+              <table className="w-full min-w-[700px] text-left text-xs">
                 <thead className="border-b border-slate-800 text-slate-400 uppercase bg-slate-950/50">
                   <tr>
                     <th className="p-3">Asset</th>
@@ -1218,7 +1220,7 @@ export default function TradingTerminalPage() {
         {/* TAB 4: POSITIONS */}
         {tab === "positions" && (
           <div className="rounded-xl border border-slate-800 bg-[#101722] overflow-x-auto">
-            <table className="w-full text-left text-xs">
+            <table className="w-full min-w-[700px] text-left text-xs">
               <thead className="border-b border-slate-800 text-slate-400 uppercase bg-slate-950/50">
                 <tr>
                   <th className="p-3">Instrument</th>
@@ -1784,10 +1786,10 @@ function MetricCard({
   positive?: boolean;
 }) {
   return (
-    <div className="rounded-xl border border-slate-800 bg-[#101722] p-4">
+    <div className="rounded-xl border border-slate-800 bg-[#101722] p-3.5 sm:p-4">
       <div className="text-[11px] uppercase tracking-wider text-slate-400">{label}</div>
       <div
-        className={`text-xl font-bold mono mt-1 ${
+        className={`text-lg sm:text-xl font-bold mono mt-1 ${
           positive === undefined ? "text-white" : positive ? "text-emerald-400" : "text-red-400"
         }`}
       >
