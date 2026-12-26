@@ -135,14 +135,16 @@ def test_aes_256_gcm_byok_encryption_and_gemini_ranking():
     assert decrypt_secret(ct1, enc_key) == sample_gemini
     assert decrypt_secret(ct2, enc_key) == sample_gemini
 
-    # GA Flash should rank above preview Flash and Flash-Lite
+    # Gemini 4 Hydrogen > 3.8 Flash > 3.5 Flash-Lite > deprecated 2.5 Flash > preview
     candidates = [
-        "gemini-2.5-flash-preview-04-17",
-        "gemini-2.5-flash-lite",
+        "gemini-3-flash-preview",
         "gemini-2.5-flash",
-        "gemini-2.0-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-4-hydrogen",
     ]
     ranked = sorted(candidates, key=_score_gemini_model, reverse=True)
-    assert ranked[0] == "gemini-2.5-flash"
-    assert ranked[1] == "gemini-2.5-flash-lite"
-    assert ranked[-1] == "gemini-2.5-flash-preview-04-17"
+    assert ranked[0] == "gemini-4-hydrogen"
+    assert ranked[1] == "gemini-3.8-flash"
+    assert ranked[2] == "gemini-3.5-flash-lite"
+    assert ranked[-1] == "gemini-3-flash-preview"

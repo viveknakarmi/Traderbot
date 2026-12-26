@@ -51,10 +51,14 @@ def validate_gemini_key_format(api_key: str) -> bool:
 
 def _score_gemini_model(name: str) -> float:
     score = 0.0
-    if "flash" in name:
+    if "hydrogen" in name:
+        score += 110.0
+    elif "flash" in name:
         score += 100.0
     if "lite" in name:
         score -= 5.0
+    if "gemini-2.5" in name:
+        score -= 30.0  # deprecated; keep only as last-resort fallback
     if re.search(r"preview|exp", name, re.IGNORECASE):
         score -= 40.0
     else:
@@ -67,8 +71,8 @@ def _score_gemini_model(name: str) -> float:
 
 def list_live_gemini_models(api_key: str, bypass_cache: bool = False) -> list[str]:
     """
-    Dynamically discover and rank Gemini Flash models using the x-goog-api-key header
-    (never ?key= in URL). Caches for 10 minutes unless bypass_cache=True.
+    Dynamically discover and rank free-tier Gemini Flash & Hydrogen models using the
+    x-goog-api-key header (never ?key= in URL). Caches for 10 minutes unless bypass_cache=True.
     """
     global _cached_models_list, _cached_models_at
     now = time.time()
@@ -92,7 +96,11 @@ def list_live_gemini_models(api_key: str, bypass_cache: bool = False) -> list[st
         if "generateContent" not in methods:
             continue
         name = str(item.get("name", "")).removeprefix("models/")
-        if "gemini" in name and "flash" in name and not GEMINI_EXCLUDE_REGEX.search(name):
+        if (
+            "gemini" in name
+            and ("flash" in name or "hydrogen" in name)
+            and not GEMINI_EXCLUDE_REGEX.search(name)
+        ):
             models.append(name)
 
     models.sort(key=_score_gemini_model, reverse=True)
