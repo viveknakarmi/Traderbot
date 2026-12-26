@@ -453,6 +453,30 @@ export default function TradingTerminalPage() {
     }
   };
 
+  const handleExportTaxCsv = async () => {
+    if (!token) return;
+    setErrorMsg(null);
+    try {
+      const base = process.env.NEXT_PUBLIC_API_URL || "";
+      const resp = await fetch(`${base}/api/reports/tax-csv`, {
+        headers: { Authorization: `Bearer ${token}`, "X-Requested-With": "XMLHttpRequest" },
+      });
+      if (!resp.ok) throw new Error(`Export failed (HTTP ${resp.status})`);
+      const blob = await resp.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `trading_fund_tax_${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+      setBanner("Downloaded closed-trades Tax CSV report.");
+    } catch (err: any) {
+      setErrorMsg(err.message || "Failed to export Tax CSV");
+    }
+  };
+
   const handleResetLockouts = async () => {
     if (!token) return;
     try {
@@ -1162,7 +1186,7 @@ export default function TradingTerminalPage() {
                   <h2 className="text-sm font-bold text-white">Plain-English Fund Briefing</h2>
                   <p className="text-xs text-slate-400">Everyday summary of how your virtual fund is doing and what the AI team has been up to.</p>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   {(["DAILY", "WEEKLY", "MONTHLY"] as const).map((rt) => (
                     <button
                       key={rt}
@@ -1172,6 +1196,12 @@ export default function TradingTerminalPage() {
                       Save {rt} Snapshot
                     </button>
                   ))}
+                  <button
+                    onClick={handleExportTaxCsv}
+                    className="px-2.5 py-1 rounded bg-emerald-600/20 hover:bg-emerald-600/30 text-xs font-medium text-emerald-300 border border-emerald-500/40"
+                  >
+                    Export Tax CSV
+                  </button>
                 </div>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">

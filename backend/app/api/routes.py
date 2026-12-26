@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import csv
 from datetime import datetime, timedelta, timezone
+import io
 import secrets
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
@@ -1003,6 +1006,94 @@ def list_reports(
             for r in rows
         ]
     }
+
+
+def _csv_safe(val: Any) -> str:
+    s = "" if val is None else str(val)
+    if s and s[0] in ("=", "+", "-", "@"):
+        return f"'{s}"
+    return s
+
+
+@router.get("/reports/tax-csv")
+def export_tax_csv(
+    mode: Optional[Literal["PAPER", "TESTNET", "LIVE"]] = Query(default=None),
+    db: Session = Depends(get_db),
+    owner: dict = Depends(get_current_owner),
+):
+    """Export all closed trades as an accountant/tax-software-ready CSV with safe download headers."""
+    stmt = (
+        select(PositionRecord)
+        .where(PositionRecord.status == "CLOSED")
+        .order_by(PositionRecord.closed_at.asc())
+    )
+    if mode:
+        stmt = stmt.where(PositionRecord.mode == mode)
+    rows = db.execute(stmt).scalars().all()
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(
+        [
+            "position_uid",
+            "mode",
+            "symbol",
+            "side",
+            "strategy_name",
+            "opened_at_utc",
+            "closed_at_utc",
+            "quantity",
+            "entry_price",
+            "exit_price",
+            "notional_usd",
+            "gross_pnl_usd",
+            "fees_paid_usd",
+            "funding_paid_usd",
+            "net_realised_pnl_usd",
+            "close_reason",
+        ]
+    )
+    for p in rows:
+        direction = 1.0 if p.side == "LONG" else -1.0
+        gross_pnl = round((p.current_price - p.entry_price) * p.quantity * direction, 6)
+        writer.writerow(
+            [
+                _csv_safe(p.position_uid),
+                _csv_safe(p.mode),
+                _csv_safe(p.symbol),
+                _csv_safe(p.side),
+                _csv_safe(p.strategy_name),
+                p.opened_at.isoformat() if p.opened_at else "",
+                p.closed_at.isoformat() if p.closed_at else "",
+                p.quantity,
+                p.entry_price,
+                p.current_price,
+                p.notional_usd,
+                gross_pnl,
+                p.fees_paid,
+                p.funding_paid,
+                p.realised_pnl,
+                _csv_safe(p.close_reason or ""),
+            ]
+        )
+
+    ScribeAgent(db).record_event(
+        event_type="TAX_CSV_EXPORTED",
+        actor=f"USER:{owner['sub']}",
+        summary=f"Exported tax CSV ({len(rows)} closed trades, mode={mode or 'ALL'}).",
+    )
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
+    label = (mode or "all").lower()
+    filename = f"trading_fund_tax_{label}_{stamp}.csv"
+    buf.seek(0)
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 # ------------------------------------------------------------------

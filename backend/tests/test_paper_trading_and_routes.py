@@ -165,6 +165,14 @@ def test_all_new_api_endpoints_and_byok_key_lifecycle():
         assert rst.status_code == 200
         assert rst.json()["drawdown_lockout"] is False
 
+        # Tax CSV export endpoint
+        csv_resp = client.get("/api/reports/tax-csv", headers=headers)
+        assert csv_resp.status_code == 200
+        assert "text/csv" in csv_resp.headers.get("content-type", "")
+        assert "attachment;" in csv_resp.headers.get("content-disposition", "")
+        assert csv_resp.headers.get("x-content-type-options") == "nosniff"
+        assert "net_realised_pnl_usd" in csv_resp.text
+
 
 def test_login_rate_limiting_returns_429():
     with TestClient(app) as client:
