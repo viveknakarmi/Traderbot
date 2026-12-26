@@ -741,33 +741,51 @@ export default function TradingTerminalPage() {
   return (
     <div className="min-h-screen flex flex-col bg-[#090d14] text-slate-200">
       {/* Top Bar */}
-      <header className="border-b border-slate-800 bg-[#0d131f] px-3 sm:px-6 py-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-          <div className="flex items-center gap-2">
-            <ShieldAlert className="w-5 h-5 text-sky-400 shrink-0" />
-            <span className="font-semibold tracking-tight text-sm sm:text-base text-white">AI TRADING FUND</span>
+      <header className="border-b border-slate-800 bg-[#0d131f] px-3 sm:px-6 py-2.5 sm:py-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2.5">
+            <div className="flex items-center gap-1.5">
+              <ShieldAlert className="w-5 h-5 text-sky-400 shrink-0" />
+              <span className="font-semibold tracking-tight text-sm sm:text-base text-white">AI TRADING FUND</span>
+            </div>
+            <span
+              className={`px-2 py-0.5 rounded text-[10px] sm:text-[11px] font-bold mono border ${
+                ctrl?.trading_mode === "LIVE"
+                  ? "bg-red-500/20 text-red-400 border-red-500/40"
+                  : ctrl?.trading_mode === "TESTNET"
+                  ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
+                  : "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
+              }`}
+            >
+              {ctrl?.trading_mode || "PAPER"}
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded text-[10px] sm:text-[11px] mono ${
+                overview?.system_health?.healthy ? "bg-emerald-500/10 text-emerald-400" : "bg-red-500/20 text-red-400"
+              }`}
+            >
+              {overview?.system_health?.healthy ? "HEALTHY" : "HALTED"}
+            </span>
           </div>
-          <span
-            className={`px-2 py-0.5 rounded text-[11px] font-bold mono border ${
-              ctrl?.trading_mode === "LIVE"
-                ? "bg-red-500/20 text-red-400 border-red-500/40"
-                : ctrl?.trading_mode === "TESTNET"
-                ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
-                : "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
-            }`}
-          >
-            {ctrl?.trading_mode || "PAPER"}
-          </span>
-          <span
-            className={`px-2 py-0.5 rounded text-[11px] mono ${
-              overview?.system_health?.healthy ? "bg-emerald-500/10 text-emerald-400" : "bg-red-500/20 text-red-400"
-            }`}
-          >
-            {overview?.system_health?.healthy ? "HEALTHY" : "HALTED"}
-          </span>
+          <div className="flex items-center gap-1.5 lg:hidden">
+            <button
+              onClick={refreshAll}
+              disabled={loading}
+              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300"
+              title="Refresh"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+            </button>
+            <button
+              onClick={handleLogout}
+              className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-400"
+            >
+              Sign Out
+            </button>
+          </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 sm:gap-2">
           <button
             onClick={handleSyncMarketData}
             className="flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition"
@@ -803,7 +821,7 @@ export default function TradingTerminalPage() {
             <AlertOctagon className="w-3.5 h-3.5 shrink-0" />
             <span>{ctrl?.kill_switch_active ? "KILLED" : "KILL SWITCH"}</span>
           </button>
-          <div className="col-span-2 sm:col-span-1 flex items-center justify-end gap-2">
+          <div className="hidden lg:flex items-center gap-2">
             <button
               onClick={refreshAll}
               disabled={loading}
@@ -823,7 +841,7 @@ export default function TradingTerminalPage() {
       </header>
 
       {/* Navigation */}
-      <nav className="border-b border-slate-800 bg-[#0b101a] px-2 sm:px-6 flex items-center gap-1 overflow-x-auto">
+      <nav className="border-b border-slate-800 bg-[#0b101a] px-2 sm:px-6 flex items-center gap-1 overflow-x-auto no-scrollbar">
         {navItems.map((item) => (
           <button
             key={item.id}
@@ -1161,16 +1179,16 @@ export default function TradingTerminalPage() {
               </div>
             ) : (
               filtered.map((p) => (
-                <div key={p.proposal_uid} className="rounded-xl border border-slate-800 bg-[#101722] p-5 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-3">
-                      <span className="mono text-xs text-slate-400">{p.proposal_uid}</span>
-                      <span className="font-bold text-white">{p.symbol}</span>
-                      <span className={`px-2 py-0.5 rounded text-xs font-bold ${p.side === "LONG" ? "bg-emerald-500/15 text-emerald-400" : "bg-red-500/15 text-red-400"}`}>
+                <div key={p.proposal_uid} className="rounded-xl border border-slate-800 bg-[#101722] p-3.5 sm:p-5 space-y-3 overflow-hidden">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
+                      <span className="font-bold text-sm text-white">{p.symbol}</span>
+                      <span className={`px-2 py-0.5 rounded text-[11px] font-bold ${p.side === "LONG" ? "bg-emerald-500/15 text-emerald-400" : "bg-red-500/15 text-red-400"}`}>
                         {p.side}
                       </span>
                       <span className="text-xs text-sky-400">{p.strategy_name}</span>
-                      <span className="text-xs text-slate-400">by {p.source_agent}</span>
+                      <span className="text-[11px] text-slate-400">by {p.source_agent}</span>
+                      <span className="mono text-[11px] text-slate-500">{p.proposal_uid}</span>
                       <span className="text-[11px] text-slate-500 mono">{new Date(p.created_at).toLocaleString()}</span>
                     </div>
                     <StatusPill status={p.state} />
@@ -1479,20 +1497,20 @@ export default function TradingTerminalPage() {
         {/* TAB 7: AUDIT LOG */}
         {tab === "audit" && (
           <div className="space-y-4">
-            <div className="flex gap-3">
+            <div className="flex flex-col sm:flex-row gap-2 sm:gap-3">
               <input
                 placeholder="Filter by actor (e.g. GUARD, JUDGE, SNIPER)"
                 value={auditActor}
                 onChange={(e) => setAuditActor(e.target.value)}
-                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white w-64"
+                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white w-full sm:w-64"
               />
               <input
                 placeholder="Filter by symbol (e.g. BTC)"
                 value={auditSymbol}
                 onChange={(e) => setAuditSymbol(e.target.value)}
-                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white w-48"
+                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white w-full sm:w-48"
               />
-              <button onClick={refreshAll} className="px-3 py-1.5 rounded-lg bg-slate-800 text-xs text-sky-400">
+              <button onClick={refreshAll} className="px-3 py-1.5 rounded-lg bg-slate-800 text-xs text-sky-400 shrink-0">
                 Apply Filter
               </button>
             </div>
