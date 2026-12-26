@@ -297,11 +297,37 @@ class MultiAgentTradingPipeline:
         snap = proposal.evidence_json.get("snapshot") or {}
         indicators = proposal.evidence_json.get("indicators") or {}
 
+        # Provide explicit breakeven & risk-vs-notional context so LLM judges mathematically
+        rr = float(guard.get("risk_reward_ratio", 2.0))
+        breakeven_win_prob = round(1.0 / (1.0 + rr), 4) if rr > 0 else 0.5
+        judge_context = {
+            "strategy_name": proposal.strategy_name,
+            "side": proposal.side,
+            "thesis": proposal.thesis,
+            "indicators": indicators,
+            "guard": guard,
+            "math_context": {
+                "breakeven_win_prob_for_rr": breakeven_win_prob,
+                "actual_account_risk_pct": self.settings.risk_per_trade_pct,
+                "note": (
+                    "portfolio_concentration_pct is position NOTIONAL/equity (capped <= 25% by hard risk rules), "
+                    "NOT capital at risk. Actual max loss is hard-capped by stop-loss at ~0.25% of equity. "
+                    "At 2:1 R:R, breakeven win rate is 33.3%, so a 40-45% conservative win_prob has positive EV. "
+                    "For trend_following/momentum_breakout, entering near prior_high (LONG) or prior_low (SHORT) "
+                    "is intentional breakout/breakdown behavior."
+                ),
+            },
+        }
+
         # 1. Bull Analyst
         bull_llm, bull_model, _ = self.llm.generate_json(
             "JUDGE_BULL",
-            system_prompt="You are the Bull Analyst in an adversarial trading debate. Return JSON: {argument: str, strengths: [str], score: float (0-1)}.",
-            user_payload={"proposal": proposal.thesis, "indicators": indicators, "guard": guard},
+            system_prompt=(
+                "You are the Bull Analyst in an adversarial trading debate. Evaluate the quantitative setup "
+                "using the provided math_context (positive EV above breakeven win rate, hard 0.25% stop-loss cap). "
+                "Return JSON: {argument: str, strengths: [str], score: float (0-1)}."
+            ),
+            user_payload=judge_context,
         )
         bull_case = bull_llm if isinstance(bull_llm, dict) and "argument" in bull_llm else {
             "argument": (
@@ -332,8 +358,14 @@ class MultiAgentTradingPipeline:
 
         bear_llm, bear_model, _ = self.llm.generate_json(
             "JUDGE_BEAR",
-            system_prompt="You are the Bear Analyst. Challenge the trade thesis ruthlessly. Return JSON: {argument: str, risks: [str], severity_score: float (0-1)}.",
-            user_payload={"proposal": proposal.thesis, "indicators": indicators, "guard": guard, "detected_risks": bear_risks},
+            system_prompt=(
+                "You are the Bear Analyst. Focus on REAL structural flaws (contradictory indicators, wide spread, "
+                "crowded funding opposing the trade, choppy/flat EMA with weak momentum, or tight <0.5% stops). "
+                "Do NOT confuse position notional with capital at risk (max loss is hard-capped at 0.25% of equity) "
+                "and do NOT reject a 2:1 R:R trade solely because conservative win_prob is 40-48% (breakeven is 33.3%). "
+                "Return JSON: {argument: str, risks: [str], severity_score: float (0-1)}."
+            ),
+            user_payload={**judge_context, "detected_risks": bear_risks},
         )
         bear_case = bear_llm if isinstance(bear_llm, dict) and "argument" in bear_llm else {
             "argument": (
@@ -345,14 +377,19 @@ class MultiAgentTradingPipeline:
             "severity_score": round(min(0.95, 0.25 + 0.18 * len(bear_risks)), 3),
         }
 
-        # 3. Separate Adjudicator — defaults to KILL when evidence is weak
+        # 3. Separate Adjudicator — calibrated discipline (PASS clean positive-EV setups, KILL genuine flaws)
         adj_llm, adj_model, _ = self.llm.generate_json(
             "JUDGE_ADJUDICATOR",
             system_prompt=(
-                "You are the independent Adjudicator. Review Bull and Bear arguments. "
-                "Output JSON: {verdict: 'PASS' | 'KILL' | 'INSUFFICIENT_DATA', rationale: str}. Default to KILL if evidence is weak."
+                "You are the independent Adjudicator. Review Bull and Bear arguments objectively. "
+                "Remember: BANKER & RISK_ENGINE already cap actual max loss at 0.25% of equity and notional <= 25%; "
+                "at 2:1 R:R, a 40-48% conservative win_prob is mathematically positive EV (breakeven is 33.3%). "
+                "Output PASS when the setup is clean, indicators align with the strategy, EV is positive, and Bear "
+                "raises only generic market risk. Output KILL when Bear identifies concrete contradictions, wide spreads, "
+                "crowded opposing funding, choppy/exhausted structure, or weak evidence. Output INSUFFICIENT_DATA if data is missing. "
+                "Return JSON: {verdict: 'PASS' | 'KILL' | 'INSUFFICIENT_DATA', rationale: str}."
             ),
-            user_payload={"bull": bull_case, "bear": bear_case, "guard": guard},
+            user_payload={"bull": bull_case, "bear": bear_case, "math_context": judge_context["math_context"], "guard": guard},
         )
 
         verdict = "KILL"
