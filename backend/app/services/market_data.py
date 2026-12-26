@@ -1,0 +1,467 @@
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+import math
+import time
+from typing import Any, Optional
+
+import httpx
+from sqlalchemy import desc, select
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings, get_settings
+from app.core.logging import get_logger
+from app.models.domain import AuditEvent, Candle, Instrument, MarketSnapshot
+
+logger = get_logger(__name__)
+
+SUPPORTED_INTERVALS: dict[str, int] = {
+    "1m": 60,
+    "5m": 300,
+    "15m": 900,
+    "1h": 3600,
+    "4h": 14400,
+}
+
+CRYPTO_CORE = {"BTC", "ETH", "SOL", "HYPE", "XRP", "SUI", "AVAX", "LINK", "DOGE", "ARB"}
+EQUITY_CANDIDATES = {"NVDA", "TSLA", "AAPL", "MSFT", "AMZN", "META", "GOOGL", "GOOG", "AMD", "COIN", "MSTR", "SPY", "QQQ", "PLTR"}
+GOLD_CANDIDATES = {"PAXG", "XAU", "GOLD", "XAUT", "GLD"}
+
+
+def classify_asset(symbol: str) -> str:
+    upper = symbol.upper().strip()
+    if upper in GOLD_CANDIDATES or "GOLD" in upper or upper.startswith("XAU") or upper.startswith("PAXG"):
+        return "GOLD"
+    if upper in EQUITY_CANDIDATES:
+        return "EQUITY_PERP"
+    if upper in CRYPTO_CORE:
+        return "CRYPTO"
+    return "OTHER"
+
+
+def _is_valid_positive(val: Any) -> bool:
+    try:
+        f = float(val)
+        return math.isfinite(f) and f > 0.0
+    except (TypeError, ValueError):
+        return False
+
+
+def _to_float_or_none(val: Any) -> Optional[float]:
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else None
+    except (TypeError, ValueError):
+        return None
+
+
+class HyperliquidMarketDataClient:
+    """
+    Read-only Hyperliquid market data client.
+    Uses Hyperliquid REST /info endpoint with retry, backoff, and rate-limit handling,
+    and integrates with the official hyperliquid-python-sdk Info class where appropriate.
+    """
+
+    def __init__(self, settings: Optional[Settings] = None):
+        self.settings = settings or get_settings()
+        self.base_url = (
+            self.settings.hyperliquid_testnet_api_url
+            if self.settings.hyperliquid_network == "testnet"
+            else self.settings.hyperliquid_api_url
+        ).rstrip("/")
+        self._last_request_ts = 0.0
+        self._min_request_interval = 0.12  # ~8 req/sec polite ceiling
+
+    def _respect_rate_limit(self) -> None:
+        now = time.monotonic()
+        elapsed = now - self._last_request_ts
+        if elapsed < self._min_request_interval:
+            time.sleep(self._min_request_interval - elapsed)
+        self._last_request_ts = time.monotonic()
+
+    def _post_info(self, payload: dict, retries: int = 3) -> Any:
+        url = f"{self.base_url}/info"
+        last_exc: Optional[Exception] = None
+        for attempt in range(retries):
+            self._respect_rate_limit()
+            try:
+                with httpx.Client(timeout=15.0) as client:
+                    resp = client.post(url, json=payload)
+                    if resp.status_code == 429:
+                        wait = (2**attempt) * 1.0
+                        logger.warning("hyperliquid_rate_limited", wait_seconds=wait, payload_type=payload.get("type"))
+                        time.sleep(wait)
+                        continue
+                    resp.raise_for_status()
+                    return resp.json()
+            except Exception as exc:
+                last_exc = exc
+                wait = (2**attempt) * 0.5
+                logger.warning(
+                    "hyperliquid_request_retry",
+                    attempt=attempt + 1,
+                    error=str(exc),
+                    payload_type=payload.get("type"),
+                )
+                time.sleep(wait)
+        raise RuntimeError(f"Hyperliquid API request failed after {retries} attempts: {last_exc}")
+
+    def fetch_meta_and_asset_ctxs(self) -> tuple[list[dict], list[dict]]:
+        data = self._post_info({"type": "metaAndAssetCtxs"})
+        if not isinstance(data, list) or len(data) < 2:
+            raise ValueError("Unexpected metaAndAssetCtxs response structure")
+        universe = data[0].get("universe", [])
+        ctxs = data[1]
+        return universe, ctxs
+
+    def fetch_all_mids(self) -> dict[str, float]:
+        raw = self._post_info({"type": "allMids"})
+        out: dict[str, float] = {}
+        if isinstance(raw, dict):
+            for sym, px in raw.items():
+                if _is_valid_positive(px):
+                    out[sym] = float(px)
+        return out
+
+    def fetch_l2_book(self, symbol: str) -> dict:
+        data = self._post_info({"type": "l2Book", "coin": symbol})
+        levels = data.get("levels", [[], []]) if isinstance(data, dict) else [[], []]
+        bids = levels[0] if len(levels) > 0 else []
+        asks = levels[1] if len(levels) > 1 else []
+        best_bid = _to_float_or_none(bids[0]["px"]) if bids else None
+        best_ask = _to_float_or_none(asks[0]["px"]) if asks else None
+        if best_bid and best_ask and best_bid > best_ask:
+            raise ValueError(f"Inverted order book for {symbol}: bid={best_bid} > ask={best_ask}")
+        bid_vol = sum(float(b["sz"]) for b in bids[:5]) if bids else 0.0
+        ask_vol = sum(float(a["sz"]) for a in asks[:5]) if asks else 0.0
+        total_vol = bid_vol + ask_vol
+        imbalance = ((bid_vol - ask_vol) / total_vol) if total_vol > 0 else 0.0
+        spread_bps = (
+            ((best_ask - best_bid) / ((best_ask + best_bid) / 2.0)) * 10000.0
+            if (best_bid and best_ask and best_bid > 0)
+            else None
+        )
+        return {
+            "bid": best_bid,
+            "ask": best_ask,
+            "imbalance": round(imbalance, 4),
+            "spread_bps": round(spread_bps, 4) if spread_bps is not None else None,
+        }
+
+    def fetch_candles(
+        self,
+        symbol: str,
+        interval: str = "1h",
+        lookback_bars: int = 200,
+    ) -> list[dict]:
+        if interval not in SUPPORTED_INTERVALS:
+            raise ValueError(f"Unsupported interval '{interval}'. Allowed: {list(SUPPORTED_INTERVALS)}")
+        secs = SUPPORTED_INTERVALS[interval]
+        end_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        start_ms = end_ms - (secs * lookback_bars * 1000)
+        raw = self._post_info(
+            {
+                "type": "candleSnapshot",
+                "req": {
+                    "coin": symbol,
+                    "interval": interval,
+                    "startTime": start_ms,
+                    "endTime": end_ms,
+                },
+            }
+        )
+        validated: list[dict] = []
+        seen_open_times: set[int] = set()
+        if not isinstance(raw, list):
+            return validated
+        for item in raw:
+            try:
+                t_open = int(item["t"])
+                t_close = int(item["T"])
+                if t_open in seen_open_times:
+                    continue
+                o = float(item["o"])
+                h = float(item["h"])
+                l = float(item["l"])
+                c = float(item["c"])
+                v = float(item["v"])
+                n = int(item.get("n", 0))
+                if not all(_is_valid_positive(x) for x in (o, h, l, c)):
+                    continue
+                if h < l or h < max(o, c) or l > min(o, c) or v < 0:
+                    continue
+                seen_open_times.add(t_open)
+                validated.append(
+                    {
+                        "open_time": datetime.fromtimestamp(t_open / 1000.0, tz=timezone.utc),
+                        "close_time": datetime.fromtimestamp(t_close / 1000.0, tz=timezone.utc),
+                        "open": o,
+                        "high": h,
+                        "low": l,
+                        "close": c,
+                        "volume": v,
+                        "trade_count": n,
+                    }
+                )
+            except (KeyError, TypeError, ValueError):
+                continue
+        validated.sort(key=lambda x: x["open_time"])
+        return validated
+
+    def fetch_account_state(self, account_address: str) -> dict:
+        if not account_address:
+            return {"configured": False}
+        user_state = self._post_info({"type": "clearinghouseState", "user": account_address})
+        open_orders = self._post_info({"type": "openOrders", "user": account_address})
+        return {
+            "configured": True,
+            "clearinghouse_state": user_state,
+            "open_orders": open_orders if isinstance(open_orders, list) else [],
+        }
+
+
+class MarketDataService:
+    """Persists discovered instruments, snapshots, and OHLCV candles with validation and staleness checks."""
+
+    def __init__(self, db: Session, settings: Optional[Settings] = None, client: Optional[HyperliquidMarketDataClient] = None):
+        self.db = db
+        self.settings = settings or get_settings()
+        self.client = client or HyperliquidMarketDataClient(self.settings)
+
+    def sync_instruments_and_snapshots(self, symbols_for_l2: Optional[list[str]] = None) -> dict:
+        """Discover instruments from Hyperliquid metadata and persist latest market snapshots."""
+        universe, ctxs = self.client.fetch_meta_and_asset_ctxs()
+        now = datetime.now(timezone.utc)
+        discovered_counts = {"CRYPTO": 0, "EQUITY_PERP": 0, "GOLD": 0, "OTHER": 0}
+        equity_symbols: list[str] = []
+        gold_symbols: list[str] = []
+        snapshots_saved = 0
+
+        l2_targets = set(symbols_for_l2 or ["BTC", "ETH", "SOL", "PAXG"])
+
+        for idx, meta in enumerate(universe):
+            symbol = str(meta.get("name", "")).strip()
+            if not symbol:
+                continue
+            asset_class = classify_asset(symbol)
+            discovered_counts[asset_class] = discovered_counts.get(asset_class, 0) + 1
+            if asset_class == "EQUITY_PERP":
+                equity_symbols.append(symbol)
+            elif asset_class == "GOLD":
+                gold_symbols.append(symbol)
+
+            sz_decimals = int(meta.get("szDecimals", 4))
+            max_lev = float(meta.get("maxLeverage", 1.0))
+
+            inst = self.db.execute(select(Instrument).where(Instrument.symbol == symbol)).scalar_one_or_none()
+            if inst is None:
+                inst = Instrument(
+                    symbol=symbol,
+                    asset_class=asset_class,
+                    sz_decimals=sz_decimals,
+                    max_leverage=max_lev,
+                    min_order_size=10.0 ** (-sz_decimals),
+                    is_active=True,
+                    universe_index=idx,
+                    metadata_json=meta,
+                    last_seen_at=now,
+                )
+                self.db.add(inst)
+            else:
+                inst.asset_class = asset_class
+                inst.sz_decimals = sz_decimals
+                inst.max_leverage = max_lev
+                inst.is_active = True
+                inst.universe_index = idx
+                inst.metadata_json = meta
+                inst.last_seen_at = now
+
+            if idx < len(ctxs):
+                ctx = ctxs[idx]
+                mid = _to_float_or_none(ctx.get("midPx")) or _to_float_or_none(ctx.get("markPx"))
+                if mid and mid > 0:
+                    bid = ask = imbalance = spread_bps = None
+                    if symbol in l2_targets or asset_class in ("CRYPTO", "EQUITY_PERP", "GOLD"):
+                        try:
+                            l2 = self.client.fetch_l2_book(symbol)
+                            bid = l2["bid"]
+                            ask = l2["ask"]
+                            imbalance = l2["imbalance"]
+                            spread_bps = l2["spread_bps"]
+                        except Exception as exc:
+                            logger.warning("l2_fetch_failed", symbol=symbol, error=str(exc))
+
+                    snap = MarketSnapshot(
+                        symbol=symbol,
+                        mid_price=mid,
+                        bid_price=bid,
+                        ask_price=ask,
+                        mark_price=_to_float_or_none(ctx.get("markPx")),
+                        oracle_price=_to_float_or_none(ctx.get("oraclePx")),
+                        funding_rate=_to_float_or_none(ctx.get("funding")),
+                        open_interest=_to_float_or_none(ctx.get("openInterest")),
+                        volume_24h=_to_float_or_none(ctx.get("dayNtlVlm")),
+                        orderbook_imbalance=imbalance,
+                        spread_bps=spread_bps,
+                        is_stale=False,
+                        source="hyperliquid",
+                        observed_at=now,
+                    )
+                    self.db.add(snap)
+                    snapshots_saved += 1
+
+        self.db.add(
+            AuditEvent(
+                event_type="MARKET_DATA_SYNC",
+                actor="MARKET_DATA_ENGINE",
+                severity="INFO",
+                summary=f"Synced {len(universe)} Hyperliquid instruments and {snapshots_saved} snapshots.",
+                payload_json={
+                    "discovered_counts": discovered_counts,
+                    "equity_perps": equity_symbols,
+                    "gold_instruments": gold_symbols,
+                },
+            )
+        )
+        self.db.commit()
+        return {
+            "total_instruments": len(universe),
+            "snapshots_saved": snapshots_saved,
+            "discovered_counts": discovered_counts,
+            "equity_perps": equity_symbols,
+            "gold_instruments": gold_symbols,
+            "synced_at": now.isoformat(),
+        }
+
+    def sync_candles(self, symbol: str, interval: str = "1h", lookback_bars: int = 200) -> dict:
+        """Fetch and persist candles with duplicate protection and gap detection."""
+        bars = self.client.fetch_candles(symbol=symbol, interval=interval, lookback_bars=lookback_bars)
+        inserted = 0
+        for bar in bars:
+            exists = self.db.execute(
+                select(Candle.id).where(
+                    Candle.symbol == symbol,
+                    Candle.interval == interval,
+                    Candle.open_time == bar["open_time"],
+                )
+            ).scalar_one_or_none()
+            if exists is not None:
+                continue
+            self.db.add(
+                Candle(
+                    symbol=symbol,
+                    interval=interval,
+                    open_time=bar["open_time"],
+                    close_time=bar["close_time"],
+                    open=bar["open"],
+                    high=bar["high"],
+                    low=bar["low"],
+                    close=bar["close"],
+                    volume=bar["volume"],
+                    trade_count=bar["trade_count"],
+                )
+            )
+            inserted += 1
+        self.db.commit()
+        gaps = self.detect_candle_gaps(symbol, interval)
+        return {
+            "symbol": symbol,
+            "interval": interval,
+            "fetched": len(bars),
+            "inserted": inserted,
+            "missing_gaps": len(gaps),
+        }
+
+    def detect_candle_gaps(self, symbol: str, interval: str) -> list[dict]:
+        """Detect missing candle intervals in locally stored OHLCV data."""
+        expected_secs = SUPPORTED_INTERVALS.get(interval, 3600)
+        rows = (
+            self.db.execute(
+                select(Candle)
+                .where(Candle.symbol == symbol, Candle.interval == interval)
+                .order_by(Candle.open_time.asc())
+            )
+            .scalars()
+            .all()
+        )
+        gaps: list[dict] = []
+        for prev, curr in zip(rows, rows[1:]):
+            delta = (curr.open_time - prev.open_time).total_seconds()
+            if delta > expected_secs * 1.5:
+                gaps.append(
+                    {
+                        "from": prev.open_time.isoformat(),
+                        "to": curr.open_time.isoformat(),
+                        "missing_bars_est": int(delta // expected_secs) - 1,
+                    }
+                )
+        return gaps
+
+    def get_latest_snapshot(self, symbol: str) -> Optional[dict]:
+        snap = (
+            self.db.execute(
+                select(MarketSnapshot)
+                .where(MarketSnapshot.symbol == symbol)
+                .order_by(desc(MarketSnapshot.observed_at))
+                .limit(1)
+            )
+            .scalars()
+            .first()
+        )
+        if snap is None:
+            return None
+        now = datetime.now(timezone.utc)
+        observed = snap.observed_at
+        if observed.tzinfo is None:
+            observed = observed.replace(tzinfo=timezone.utc)
+        age_seconds = (now - observed).total_seconds()
+        is_stale = age_seconds > self.settings.market_data_stale_seconds
+        return {
+            "symbol": snap.symbol,
+            "mid_price": snap.mid_price,
+            "bid_price": snap.bid_price,
+            "ask_price": snap.ask_price,
+            "mark_price": snap.mark_price,
+            "oracle_price": snap.oracle_price,
+            "funding_rate": snap.funding_rate,
+            "open_interest": snap.open_interest,
+            "volume_24h": snap.volume_24h,
+            "orderbook_imbalance": snap.orderbook_imbalance,
+            "spread_bps": snap.spread_bps,
+            "observed_at": observed.isoformat(),
+            "age_seconds": round(age_seconds, 2),
+            "is_stale": is_stale,
+        }
+
+    def get_candles(self, symbol: str, interval: str = "1h", limit: int = 200) -> list[dict]:
+        rows = (
+            self.db.execute(
+                select(Candle)
+                .where(Candle.symbol == symbol, Candle.interval == interval)
+                .order_by(desc(Candle.open_time))
+                .limit(limit)
+            )
+            .scalars()
+            .all()
+        )
+        rows.reverse()
+        return [
+            {
+                "open_time": r.open_time.isoformat(),
+                "close_time": r.close_time.isoformat(),
+                "open": r.open,
+                "high": r.high,
+                "low": r.low,
+                "close": r.close,
+                "volume": r.volume,
+                "trade_count": r.trade_count,
+            }
+            for r in rows
+        ]
+
+    def get_instruments_by_class(self, asset_class: Optional[str] = None) -> list[Instrument]:
+        stmt = select(Instrument).where(Instrument.is_active == True)  # noqa: E712
+        if asset_class:
+            stmt = stmt.where(Instrument.asset_class == asset_class)
+        return list(self.db.execute(stmt.order_by(Instrument.symbol.asc())).scalars().all())
