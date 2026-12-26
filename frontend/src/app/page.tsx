@@ -369,7 +369,7 @@ export default function TradingTerminalPage() {
 
   const handleRunPipeline = async () => {
     if (!token) return;
-    setBanner("Running 9-agent decision pipeline (HUNTER/ORACLE/MINER -> GUARD -> JUDGE -> BANKER -> RISK -> SNIPER -> SCRIBE)...");
+    setBanner("Starting 9-agent decision pipeline in the background...");
     setErrorMsg(null);
     try {
       const res = await apiRequest<any>("/api/pipeline/run", {
@@ -377,10 +377,16 @@ export default function TradingTerminalPage() {
         token,
         body: { interval: "1h" },
       });
-      setBanner(
-        `Pipeline ${res.status}: ${res.proposals_total ?? 0} proposals, ${res.executed ?? 0} executed, ${res.rejected ?? 0} rejected.`
-      );
-      await refreshAll();
+      if (res.status === "STARTED") {
+        setBanner("9-agent pipeline is running in the background (scanning 11 markets with AI). Refreshing automatically in ~15–30s...");
+        setTimeout(() => { refreshAll(); }, 12000);
+        setTimeout(() => { refreshAll(); }, 28000);
+      } else {
+        setBanner(
+          `Pipeline ${res.status}: ${res.proposals_total ?? 0} proposals, ${res.executed ?? 0} executed, ${res.rejected ?? 0} rejected.`
+        );
+        await refreshAll();
+      }
     } catch (err: any) {
       setErrorMsg(err.message);
       setBanner(null);

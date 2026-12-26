@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 import secrets
 from typing import Any, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
@@ -34,7 +34,7 @@ from app.core.totp import (
     hash_recovery_code,
     verify_totp,
 )
-from app.db.session import get_db
+from app.db.session import SessionLocal, get_db
 from app.execution.service import IsolatedExecutionService
 from app.models.domain import (
     AccountState,
@@ -649,15 +649,24 @@ def market_watch(
 # ------------------------------------------------------------------
 # Multi-Agent Pipeline & Monitoring
 # ------------------------------------------------------------------
+def _run_pipeline_bg(interval: str) -> None:
+    settings = get_settings()
+    with SessionLocal() as db:
+        MultiAgentTradingPipeline(db, settings).run_cycle(interval=interval)
+
+
 @router.post("/pipeline/run")
 def run_pipeline_cycle(
     payload: RunPipelineRequest,
-    db: Session = Depends(get_db),
-    settings: Settings = Depends(get_settings),
+    background_tasks: BackgroundTasks,
     _owner: dict = Depends(get_current_owner),
 ):
-    pipeline = MultiAgentTradingPipeline(db, settings)
-    return pipeline.run_cycle(interval=payload.interval)
+    background_tasks.add_task(_run_pipeline_bg, payload.interval)
+    return {
+        "status": "STARTED",
+        "interval": payload.interval,
+        "message": "9-agent pipeline started in the background. Results will appear shortly.",
+    }
 
 
 @router.get("/agents/status")

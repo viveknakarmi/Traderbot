@@ -4,6 +4,9 @@ const BACKEND_INTERNAL_URL = process.env.BACKEND_INTERNAL_URL || "http://127.0.0
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  experimental: {
+    proxyTimeout: 120_000,
+  },
   async rewrites() {
     return [
       {
