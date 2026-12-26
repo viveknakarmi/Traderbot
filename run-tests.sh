@@ -13,8 +13,8 @@ echo "=== Stage 2: Backend Static Types (mypy) ==="
 echo "=== Stage 3: API Contract Drift Check (OpenAPI -> TS) ==="
 backend/.venv/bin/python scripts/sync-api-types.py --check
 
-echo "=== Stage 4: Frontend Strict TypeScript Check ==="
-(cd frontend && npx tsc --noEmit)
+echo "=== Stage 4: Frontend Strict TypeScript & React Hooks Lint ==="
+(cd frontend && npx tsc --noEmit && npm run lint)
 
 echo "=== Stage 5: Backend Pytest & Architecture Invariants ==="
 (cd backend && PYTHONPATH=. .venv/bin/pytest -v)

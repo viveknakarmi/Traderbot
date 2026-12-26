@@ -13,7 +13,7 @@ It enforces (fastest-fail first):
 1. `ruff` lint (`backend/app`, `backend/tests`)
 2. `mypy` static types (`backend/app`)
 3. OpenAPI → TypeScript contract sync (`scripts/sync-api-types.py --check`)
-4. Strict TypeScript (`frontend/tsconfig.json`, `tsc --noEmit`)
+4. Strict TypeScript & React Hooks ESLint (`frontend/tsconfig.json`, `tsc --noEmit`, `npm run lint`)
 5. `pytest` including architectural & security invariants (`backend/tests/test_architecture_invariants.py`)
 6. Security & shell checks (`scripts/security-check.sh`)
 7. Next.js production build

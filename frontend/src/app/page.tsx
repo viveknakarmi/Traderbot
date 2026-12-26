@@ -746,10 +746,10 @@ export default function TradingTerminalPage() {
   const acct = overview?.account;
   const ctrl = overview?.controls;
 
-  const openChartForSymbol = useCallback((sym: string) => {
+  const openChartForSymbol = (sym: string) => {
     setChartSymbol(sym);
     setTab("charts");
-  }, []);
+  };
 
   const navItems: { id: TabId; label: string; icon: React.ReactNode }[] = [
     { id: "overview", label: "Overview", icon: <Activity className="w-4 h-4" /> },
