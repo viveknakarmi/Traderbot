@@ -37,16 +37,17 @@ class AutoPilotWorker:
         self._last_sync_mono: float = 0.0
         self._last_pipeline_mono: float = 0.0
         self._task: Optional[asyncio.Task] = None
-        self._stop_event = asyncio.Event()
+        self._stop_event: Optional[asyncio.Event] = None
 
     def start(self) -> None:
         if self._task is None or self._task.done():
-            self._stop_event.clear()
+            self._stop_event = asyncio.Event()
             self._task = asyncio.create_task(self._loop(), name="autopilot_worker")
 
     async def stop(self) -> None:
         self.enabled = False
-        self._stop_event.set()
+        if self._stop_event is not None:
+            self._stop_event.set()
         if self._task and not self._task.done():
             self._task.cancel()
             try:
@@ -136,6 +137,7 @@ class AutoPilotWorker:
             )
 
     async def _loop(self) -> None:
+        assert self._stop_event is not None
         while not self._stop_event.is_set():
             try:
                 if self.enabled:
