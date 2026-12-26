@@ -61,6 +61,22 @@ function fmtPct(v: number | null | undefined): string {
   return `${v >= 0 ? "+" : ""}${v.toFixed(2)}%`;
 }
 
+function fmtLocalTime(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const hasTz = /[zZ]|[+-]\d{2}:\d{2}$/.test(iso);
+  const d = new Date(hasTz ? iso : `${iso}Z`);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return d.toLocaleString("en-AU", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: true,
+  });
+}
+
 const AGENT_ROLES: Record<string, string> = {
   BOSS: "Fund Manager — Supervises the team & runs scheduled scans",
   HUNTER: "Crypto Scout — Watches 10 major cryptocurrencies for setups",
@@ -1071,7 +1087,7 @@ export default function TradingTerminalPage() {
                   </div>
                   <div className="text-[11px] text-slate-500 space-y-0.5 mono pt-1">
                     <div>Engine: <span className="text-slate-300">{ag.model_used}</span></div>
-                    <div>Last Checked: {ag.last_run_at ? new Date(ag.last_run_at).toLocaleString() : "Waiting for first setup"}</div>
+                    <div>Last Checked: {ag.last_run_at ? fmtLocalTime(ag.last_run_at) : "Waiting for first setup"}</div>
                   </div>
                   {ag.error_message && (
                     <div className="text-xs text-red-400 bg-red-500/10 rounded p-2">{ag.error_message}</div>
@@ -1189,7 +1205,7 @@ export default function TradingTerminalPage() {
                       <span className="text-xs text-sky-400">{p.strategy_name}</span>
                       <span className="text-[11px] text-slate-400">by {p.source_agent}</span>
                       <span className="mono text-[11px] text-slate-500">{p.proposal_uid}</span>
-                      <span className="text-[11px] text-slate-500 mono">{new Date(p.created_at).toLocaleString()}</span>
+                      <span className="text-[11px] text-slate-500 mono">{fmtLocalTime(p.created_at)}</span>
                     </div>
                     <StatusPill status={p.state} />
                   </div>
@@ -1396,7 +1412,7 @@ export default function TradingTerminalPage() {
                       <div key={r.id} className="rounded-lg bg-slate-950/60 border border-slate-800 p-3 text-xs">
                         <div className="flex justify-between mb-1">
                           <span className="font-bold text-sky-400">{r.report_type} REPORT</span>
-                          <span className="text-slate-500">{new Date(r.created_at).toLocaleString()}</span>
+                          <span className="text-slate-500">{fmtLocalTime(r.created_at)}</span>
                         </div>
                         <pre className="whitespace-pre-wrap text-[11px] text-slate-300 font-sans">{r.summary_markdown}</pre>
                       </div>
@@ -1525,7 +1541,7 @@ export default function TradingTerminalPage() {
                     </div>
                     <div className="text-slate-300">{ev.summary}</div>
                   </div>
-                  <span className="text-slate-500 mono text-[11px]">{new Date(ev.created_at).toLocaleString()}</span>
+                  <span className="text-slate-500 mono text-[11px]">{fmtLocalTime(ev.created_at)}</span>
                 </div>
               ))}
             </div>
