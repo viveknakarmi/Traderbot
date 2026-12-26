@@ -25,8 +25,9 @@ frontend/out/
 frontend/.turbo/
 npm-debug.log*
 
-# Logs & OS
+# Logs, backups & OS
 logs/
+backups/
 *.log
 .DS_Store
 Thumbs.db

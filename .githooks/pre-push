@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(git rev-parse --show-toplevel)"
+echo "[pre-push] Running full security audit + 4-stage test suite..."
+"$ROOT_DIR/scripts/security-check.sh" --with-tests
