@@ -7,6 +7,7 @@ import {
   BarChart3,
   BookOpen,
   Bot,
+  Brain,
   Database,
   FileText,
   GitBranch,
@@ -30,11 +31,13 @@ import {
 import { apiRequest, displaySymbol } from "@/lib/api";
 import { BacktestingPanel } from "@/components/BacktestingPanel";
 import { CandlestickChart } from "@/components/CandlestickChart";
+import { ShadowIntelligencePanel } from "@/components/ShadowIntelligencePanel";
 
 type TabId =
   | "overview"
   | "charts"
   | "agents"
+  | "intelligence"
   | "pipeline"
   | "positions"
   | "performance"
@@ -764,6 +767,7 @@ export default function TradingTerminalPage() {
     { id: "overview", label: "Overview", icon: <Activity className="w-4 h-4" /> },
     { id: "charts", label: "Charts", icon: <BarChart3 className="w-4 h-4" /> },
     { id: "agents", label: "Agents (9)", icon: <Bot className="w-4 h-4" /> },
+    { id: "intelligence", label: "AI Intelligence", icon: <Brain className="w-4 h-4" /> },
     { id: "pipeline", label: "Trade Pipeline", icon: <GitBranch className="w-4 h-4" /> },
     { id: "positions", label: "Positions", icon: <Layers className="w-4 h-4" /> },
     { id: "performance", label: "Performance", icon: <TrendingUp className="w-4 h-4" /> },
@@ -1089,6 +1093,11 @@ export default function TradingTerminalPage() {
               )}
             </div>
           </div>
+        )}
+
+        {/* TAB: AI INTELLIGENCE & SHADOW MODE */}
+        {tab === "intelligence" && (
+          <ShadowIntelligencePanel token={token} onOpenChart={openChartForSymbol} />
         )}
 
         {/* TAB 2: AGENT MONITORING */}
