@@ -1240,23 +1240,39 @@ export default function TradingTerminalPage() {
 
                   {/* Stage progression bar */}
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {PIPELINE_STAGES.map((st) => {
-                      const idx = PIPELINE_STAGES.indexOf(st);
+                    {(() => {
+                      const rejectStageByActor: Record<string, number> = {
+                        GUARD: 1,       // RISK_VALIDATED
+                        JUDGE: 2,       // DEBATED
+                        BANKER: 3,      // ALLOCATED
+                        RISK_ENGINE: 4, // FINAL_RISK_APPROVED
+                        SNIPER: 5,      // EXECUTING
+                      };
+                      const isRejected = p.state === "REJECTED";
+                      const failedIdx = isRejected ? (rejectStageByActor[p.rejected_by] ?? 0) : -1;
                       const curIdx = PIPELINE_STAGES.indexOf(p.state);
-                      const reached = curIdx >= idx && curIdx !== -1;
-                      return (
-                        <span
-                          key={st}
-                          className={`px-2 py-0.5 rounded text-[10px] mono border ${
-                            reached
-                              ? "bg-sky-500/20 border-sky-500/40 text-sky-300"
-                              : "bg-slate-900 border-slate-800 text-slate-500"
-                          }`}
-                        >
-                          {st}
-                        </span>
-                      );
-                    })}
+
+                      return PIPELINE_STAGES.map((st, idx) => {
+                        const isFailedStage = isRejected && idx === failedIdx;
+                        const reached = isRejected
+                          ? idx < failedIdx
+                          : curIdx >= idx && curIdx !== -1;
+                        return (
+                          <span
+                            key={st}
+                            className={`px-2 py-0.5 rounded text-[10px] mono border ${
+                              isFailedStage
+                                ? "bg-red-500/20 border-red-500/50 text-red-300 font-semibold"
+                                : reached
+                                  ? "bg-sky-500/20 border-sky-500/40 text-sky-300"
+                                  : "bg-slate-900 border-slate-800 text-slate-600 opacity-50"
+                            }`}
+                          >
+                            {isFailedStage ? `✕ ${st}` : reached ? `✓ ${st}` : st}
+                          </span>
+                        );
+                      });
+                    })()}
                   </div>
 
                   <p className="text-xs text-slate-300">{p.thesis}</p>

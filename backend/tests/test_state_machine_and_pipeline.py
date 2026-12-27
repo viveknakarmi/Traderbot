@@ -139,3 +139,9 @@ def test_full_nine_agent_pipeline_and_scribe_audit(db_session):
     report = ScribeAgent(db_session).generate_report("DAILY")
     assert report.report_type == "DAILY"
     assert report.metrics_json["proposals_total"] >= 1
+
+    # Verify per-candle deduplication: running a second cycle on the exact same candle
+    # must NOT emit duplicate proposals for the same (symbol, strategy, side, candle_open_time)
+    second = pipeline.run_cycle(interval="1h")
+    assert second["status"] == "COMPLETED"
+    assert second["proposals_total"] == 0

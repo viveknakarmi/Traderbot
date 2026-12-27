@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import time
 from typing import Any, Optional
 
-from sqlalchemy import select
+from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
 from app.agents.llm_client import LLMClient, PROMPT_VERSIONS
@@ -64,6 +64,35 @@ class MultiAgentTradingPipeline:
             for r in rows
             if r.enabled
         }
+
+    def _has_proposal_for_candle(
+        self,
+        symbol: str,
+        strategy_name: str,
+        side: str,
+        interval: str,
+        candle_open_time: str,
+    ) -> bool:
+        """Prevent duplicate proposals and LLM calls for the exact same (symbol, strategy, side, candle)."""
+        recent = (
+            self.db.execute(
+                select(TradeProposal)
+                .where(
+                    TradeProposal.symbol == symbol,
+                    TradeProposal.strategy_name == strategy_name,
+                    TradeProposal.side == side,
+                )
+                .order_by(desc(TradeProposal.created_at))
+                .limit(20)
+            )
+            .scalars()
+            .all()
+        )
+        for existing in recent:
+            ev = existing.evidence_json or {}
+            if ev.get("candle_open_time") == candle_open_time and ev.get("interval") == interval:
+                return True
+        return False
 
     # ------------------------------------------------------------------
     # AGENTS 2, 3, 4: HUNTER (Crypto), ORACLE (Equities), MINER (Gold)
@@ -147,22 +176,47 @@ class MultiAgentTradingPipeline:
                 )
                 continue
 
+            candle_open_time = str(candles[-1].get("open_time", ""))
             for sig in signals:
-                # Optional LLM commentary enrichment (never fabricates prices or overrides quant stop/TP)
-                llm_out, model_used, llm_ms = self.llm.generate_json(
-                    agent_name,
-                    system_prompt=(
-                        f"You are {agent_name}, a quantitative market analyst. Review the indicator evidence "
-                        "and return JSON with keys: qualitative_notes (string), key_risks (list of strings)."
-                    ),
-                    user_payload={"symbol": sym, "snapshot": snap, "signal": sig.__dict__},
+                # Deduplicate: never emit multiple proposals for the exact same candle bar
+                if candle_open_time and self._has_proposal_for_candle(
+                    sym, sig.strategy_name, sig.side, interval, candle_open_time
+                ):
+                    logger.debug(
+                        "proposal_deduplicated_same_candle",
+                        agent=agent_name,
+                        symbol=sym,
+                        strategy=sig.strategy_name,
+                        side=sig.side,
+                        candle_open_time=candle_open_time,
+                    )
+                    continue
+
+                # Avoid burning an LLM call when stop distance already violates GUARD's hard 0.05% floor
+                stop_dist_pct = (
+                    (abs(sig.entry_price - sig.stop_loss) / sig.entry_price) * 100.0
+                    if sig.entry_price > 0
+                    else 0.0
                 )
+                if stop_dist_pct < 0.05:
+                    llm_out, model_used, llm_ms = None, "deterministic:pre_guard_skip", 0.0
+                else:
+                    # Optional LLM commentary enrichment (never fabricates prices or overrides quant stop/TP)
+                    llm_out, model_used, llm_ms = self.llm.generate_json(
+                        agent_name,
+                        system_prompt=(
+                            f"You are {agent_name}, a quantitative market analyst. Review the indicator evidence "
+                            "and return JSON with keys: qualitative_notes (string), key_risks (list of strings)."
+                        ),
+                        user_payload={"symbol": sym, "snapshot": snap, "signal": sig.__dict__},
+                    )
                 evidence = {
                     "snapshot": snap,
                     "indicators": sig.indicators,
                     "llm_notes": llm_out if isinstance(llm_out, dict) else None,
                     "data_is_stale": snap["is_stale"],
                     "interval": interval,
+                    "candle_open_time": candle_open_time,
                 }
                 proposal = TradeProposal(
                     symbol=sym,
