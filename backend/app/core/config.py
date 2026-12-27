@@ -63,6 +63,7 @@ class Settings(BaseSettings):
     hyperliquid_testnet_api_url: str = "https://api.hyperliquid-testnet.xyz"
     market_data_stale_seconds: int = 120
     market_data_poll_interval_seconds: int = 30
+    market_snapshot_retention_days: int = 7
 
     # Isolated Execution Credentials (ONLY accessed by ExecutionService)
     hyperliquid_account_address: str = ""

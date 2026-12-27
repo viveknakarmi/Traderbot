@@ -1,17 +1,17 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import math
 import time
 from typing import Any, Optional
 
 import httpx
-from sqlalchemy import desc, select
+from sqlalchemy import delete, desc, select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.logging import get_logger
-from app.models.domain import AuditEvent, Candle, Instrument, MarketSnapshot
+from app.models.domain import AuditEvent, Candle, Instrument, MarketSnapshot, PositionRecord
 
 logger = get_logger(__name__)
 
@@ -285,6 +285,10 @@ class MarketDataService:
         total_instruments = 0
 
         l2_targets = set(symbols_for_l2 or ["BTC", "ETH", "SOL", "PAXG", "xyz:NVDA", "xyz:TSLA", "xyz:GOLD"])
+        open_position_symbols = set(
+            self.db.execute(select(PositionRecord.symbol).where(PositionRecord.status == "OPEN")).scalars().all()
+        )
+        tracked_classes = ("CRYPTO", "EQUITY_PERP", "GOLD")
 
         for dex_name, universe, ctxs in dex_batches:
             total_instruments += len(universe)
@@ -325,12 +329,18 @@ class MarketDataService:
                     inst.metadata_json = {**meta, "dex": dex_name}
                     inst.last_seen_at = now
 
-                if idx < len(ctxs):
+                # Priority 4: Persist snapshots ONLY for tracked/needed instruments (reduces writes ~91%)
+                should_snapshot = (
+                    asset_class in tracked_classes
+                    or symbol in l2_targets
+                    or symbol in open_position_symbols
+                )
+                if idx < len(ctxs) and should_snapshot:
                     ctx = ctxs[idx]
                     mid = _to_float_or_none(ctx.get("midPx")) or _to_float_or_none(ctx.get("markPx"))
                     if mid and mid > 0:
                         bid = ask = imbalance = spread_bps = None
-                        if symbol in l2_targets or asset_class in ("CRYPTO", "EQUITY_PERP", "GOLD"):
+                        if symbol in l2_targets or asset_class in tracked_classes:
                             try:
                                 l2 = self.client.fetch_l2_book(symbol)
                                 bid = l2["bid"]
@@ -481,6 +491,88 @@ class MarketDataService:
             "age_seconds": round(age_seconds, 2),
             "is_stale": is_stale,
         }
+
+    def refresh_symbol_snapshot(self, symbol: str) -> Optional[dict]:
+        """
+        Fetch a fresh live snapshot for a single symbol (e.g. immediately before final risk approval
+        after a slow JUDGE LLM debate). Falls back gracefully to the latest persisted snapshot if
+        the network/API is unreachable (such as offline unit tests).
+        """
+        prev = self.get_latest_snapshot(symbol)
+        dex = symbol.split(":", 1)[0] if ":" in symbol else None
+        try:
+            mids = self.client.fetch_all_mids(dex=dex)
+            mid = mids.get(symbol)
+            if mid is None or mid <= 0:
+                return prev
+            bid = ask = imbalance = spread_bps = None
+            try:
+                l2 = self.client.fetch_l2_book(symbol)
+                bid = l2["bid"]
+                ask = l2["ask"]
+                imbalance = l2["imbalance"]
+                spread_bps = l2["spread_bps"]
+            except Exception as exc:
+                logger.warning("refresh_symbol_l2_failed", symbol=symbol, error=str(exc))
+
+            now = datetime.now(timezone.utc)
+            snap = MarketSnapshot(
+                symbol=symbol,
+                mid_price=mid,
+                bid_price=bid if bid is not None else (prev.get("bid_price") if prev else None),
+                ask_price=ask if ask is not None else (prev.get("ask_price") if prev else None),
+                mark_price=mid,
+                oracle_price=prev.get("oracle_price") if prev else None,
+                funding_rate=prev.get("funding_rate") if prev else None,
+                open_interest=prev.get("open_interest") if prev else None,
+                volume_24h=prev.get("volume_24h") if prev else None,
+                orderbook_imbalance=imbalance if imbalance is not None else (prev.get("orderbook_imbalance") if prev else None),
+                spread_bps=spread_bps if spread_bps is not None else (prev.get("spread_bps") if prev else None),
+                is_stale=False,
+                source="hyperliquid:refresh" if not dex else f"hyperliquid:{dex}:refresh",
+                observed_at=now,
+            )
+            self.db.add(snap)
+            self.db.commit()
+            return self.get_latest_snapshot(symbol)
+        except Exception as exc:
+            logger.warning("refresh_symbol_snapshot_failed", symbol=symbol, error=str(exc))
+            return prev
+
+    def prune_old_snapshots(
+        self,
+        retention_days: Optional[int] = None,
+        batch_size: int = 5000,
+    ) -> int:
+        """
+        Safely prune MarketSnapshot rows older than `retention_days` (default 7 days) in bounded
+        batches. Never deletes candles, proposals, orders, positions, or audit events.
+        """
+        days = retention_days if retention_days is not None else self.settings.market_snapshot_retention_days
+        if days <= 0:
+            return 0
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        total_deleted = 0
+        while True:
+            ids = list(
+                self.db.execute(
+                    select(MarketSnapshot.id)
+                    .where(MarketSnapshot.observed_at < cutoff)
+                    .limit(batch_size)
+                )
+                .scalars()
+                .all()
+            )
+            if not ids:
+                break
+            self.db.execute(delete(MarketSnapshot).where(MarketSnapshot.id.in_(ids)))
+            self.db.commit()
+            total_deleted += len(ids)
+            if len(ids) < batch_size:
+                break
+        if total_deleted > 0:
+            logger.info("pruned_old_market_snapshots", deleted=total_deleted, retention_days=days)
+        return total_deleted
 
     def get_candles(self, symbol: str, interval: str = "1h", limit: int = 200) -> list[dict]:
         rows = list(

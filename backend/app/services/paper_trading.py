@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import math
 from typing import Any, Optional
 
 from sqlalchemy import desc, select
@@ -94,11 +95,13 @@ class PaperTradingEngine:
         symbol = ticket["symbol"]
         side = ticket["side"].upper()
         order_type = ticket.get("order_type", "LIMIT").upper()
+        ticket_entry = float(ticket["entry_price"])
+        planned_entry = float(ticket.get("planned_entry_price") or ticket_entry)
         quantity = float(ticket["quantity"])
         stop_loss = float(ticket["stop_loss"])
         take_profit = float(ticket["take_profit"])
         leverage = float(ticket["effective_leverage"])
-        risk_usd = float(ticket["risk_amount_usd"])
+        planned_risk_usd = float(ticket.get("planned_risk_usd") or ticket["risk_amount_usd"])
         proposal_uid = ticket.get("proposal_uid")
         strategy_name = ticket.get("strategy_name", "")
 
@@ -107,10 +110,53 @@ class PaperTradingEngine:
 
         slip_mult = 1.0 + (slippage_bps / 10000.0) if side == "LONG" else 1.0 - (slippage_bps / 10000.0)
         fill_price = round(market_price * slip_mult, 6)
+
+        # Priority 3: Fill-price & stop-loss integrity validation (never silently execute invalid/drifted fills)
+        if fill_price <= 0 or ticket_entry <= 0:
+            raise ValueError("Paper execution rejected: non-positive fill or ticket entry price.")
+
+        drift_pct = abs(fill_price - ticket_entry) / ticket_entry * 100.0
+        if drift_pct > self.settings.max_slippage_pct + 1e-6:
+            raise ValueError(
+                f"Paper execution rejected: fill price {fill_price} drifted {drift_pct:.3f}% from ticket entry "
+                f"{ticket_entry} (max allowed {self.settings.max_slippage_pct:.2f}%)."
+            )
+
+        if (side == "LONG" and not (stop_loss < fill_price < take_profit)) or (
+            side == "SHORT" and not (take_profit < fill_price < stop_loss)
+        ):
+            raise ValueError(
+                f"Paper execution rejected: fill price {fill_price} violates {side} SL ({stop_loss}) / TP ({take_profit}) hierarchy."
+            )
+
+        actual_stop_dist = abs(fill_price - stop_loss)
+        actual_stop_dist_pct = (actual_stop_dist / fill_price) * 100.0
+        if actual_stop_dist_pct < 0.05:
+            raise ValueError(
+                f"Paper execution rejected: actual stop distance after fill ({actual_stop_dist_pct:.4f}%) is below 0.05% minimum."
+            )
+
+        actual_risk_usd = actual_stop_dist * quantity
+        hard_cap_usd = acct.equity * (self.settings.risk_per_trade_pct / 100.0) * 1.05
+        # Never allow fill drift to inflate actual risk beyond BANKER's planned risk (+10% tolerance)
+        # or beyond the hard risk_per_trade_pct cap when planned risk was within policy.
+        if planned_risk_usd > 0 and actual_risk_usd > planned_risk_usd * 1.10:
+            raise ValueError(
+                f"Paper execution rejected: actual fill risk (${actual_risk_usd:.4f}) exceeds planned risk "
+                f"(${planned_risk_usd:.4f}) by >10%."
+            )
+        if planned_risk_usd <= hard_cap_usd and actual_risk_usd > hard_cap_usd:
+            raise ValueError(
+                f"Paper execution rejected: actual fill risk (${actual_risk_usd:.4f}) exceeds hard cap "
+                f"(${hard_cap_usd:.4f})."
+            )
+
+        actual_slippage_bps = ((fill_price - planned_entry) / planned_entry * 10000.0) * (1.0 if side == "LONG" else -1.0)
         notional = fill_price * quantity
         margin_usd = notional / max(leverage, 1.0)
         fee_usd = notional * (fee_bps / 10000.0)
         liq_price = estimate_liquidation_price(fill_price, side, leverage)
+        now_utc = datetime.now(timezone.utc)
 
         order = OrderRecord(
             proposal_uid=proposal_uid,
@@ -119,15 +165,15 @@ class PaperTradingEngine:
             side=side,
             order_type=order_type,
             quantity=quantity,
-            price=float(ticket["entry_price"]),
+            price=ticket_entry,
             stop_loss=stop_loss,
             take_profit=take_profit,
             status="FILLED",
-            exchange_order_id=f"paper_{int(datetime.now(timezone.utc).timestamp() * 1000)}",
+            exchange_order_id=f"paper_{int(now_utc.timestamp() * 1000)}",
             filled_quantity=quantity,
             avg_fill_price=fill_price,
             fee_usd=round(fee_usd, 6),
-            slippage_bps=round(slippage_bps, 3),
+            slippage_bps=round(actual_slippage_bps, 3),
         )
         self.db.add(order)
 
@@ -138,6 +184,7 @@ class PaperTradingEngine:
             side=side,
             strategy_name=strategy_name,
             quantity=quantity,
+            planned_entry_price=planned_entry,
             entry_price=fill_price,
             current_price=fill_price,
             notional_usd=round(notional, 4),
@@ -146,7 +193,11 @@ class PaperTradingEngine:
             stop_loss=stop_loss,
             take_profit=take_profit,
             liquidation_price=liq_price,
-            risk_usd=round(risk_usd, 4),
+            planned_risk_usd=round(planned_risk_usd, 4),
+            risk_usd=round(actual_risk_usd, 4),
+            actual_stop_distance_pct=round(actual_stop_dist_pct, 4),
+            entry_slippage_bps=round(actual_slippage_bps, 3),
+            last_funding_at=now_utc,
             unrealised_pnl=0.0,
             realised_pnl=round(-fee_usd, 6),
             fees_paid=round(fee_usd, 6),
@@ -185,11 +236,23 @@ class PaperTradingEngine:
             "slippage_bps": round(slippage_bps, 3),
         }
 
-    def mark_to_market(self, prices: dict[str, float]) -> dict[str, Any]:
-        """Update all open paper positions with live market prices, trigger SL/TP, and enforce drawdown lockouts."""
+    def mark_to_market(
+        self,
+        prices: dict[str, float],
+        funding_rates: Optional[dict[str, float]] = None,
+        now_override: Optional[datetime] = None,
+    ) -> dict[str, Any]:
+        """
+        Update all open paper positions with live market prices, track MFE/MAE observability,
+        accrue hourly Hyperliquid perpetual funding when rates are available, trigger SL/TP,
+        and enforce drawdown lockouts.
+        """
         ctrl, prev_acct = self.ensure_initialized()
         open_positions = self.get_open_positions("PAPER")
         closed_now: list[dict[str, Any]] = []
+        now_utc = now_override or datetime.now(timezone.utc)
+        if now_utc.tzinfo is None:
+            now_utc = now_utc.replace(tzinfo=timezone.utc)
 
         for pos in open_positions:
             px = prices.get(pos.symbol)
@@ -197,7 +260,59 @@ class PaperTradingEngine:
                 continue
             pos.current_price = px
             direction = 1.0 if pos.side == "LONG" else -1.0
-            pos.unrealised_pnl = round((px - pos.entry_price) * pos.quantity * direction, 4)
+            unr_pnl = round((px - pos.entry_price) * pos.quantity * direction, 4)
+            pos.unrealised_pnl = unr_pnl
+
+            # Priority 6: MFE / MAE observability (data collection only; zero exit-logic changes)
+            excursion_pct = ((px - pos.entry_price) / pos.entry_price) * 100.0 * direction if pos.entry_price > 0 else 0.0
+            risk_denom = pos.risk_usd if (pos.risk_usd and pos.risk_usd > 0) else 0.0
+            excursion_r = (unr_pnl / risk_denom) if risk_denom > 0 else 0.0
+
+            if (unr_pnl > (pos.mfe_usd or 0.0) or pos.mfe_at is None) and unr_pnl >= (pos.mfe_usd or 0.0):
+                pos.mfe_usd = round(unr_pnl, 4)
+                pos.mfe_pct = round(excursion_pct, 4)
+                pos.mfe_r = round(excursion_r, 4)
+                pos.mfe_at = now_utc
+            if (unr_pnl < (pos.mae_usd or 0.0) or pos.mae_at is None) and unr_pnl <= (pos.mae_usd or 0.0):
+                pos.mae_usd = round(unr_pnl, 4)
+                pos.mae_pct = round(excursion_pct, 4)
+                pos.mae_r = round(excursion_r, 4)
+                pos.mae_at = now_utc
+
+            # Priority 7: Paper perpetual funding accrual (Hyperliquid settles hourly; rate > 0 => LONG pays SHORT)
+            if funding_rates and pos.symbol in funding_rates:
+                rate = funding_rates[pos.symbol]
+                if rate is not None and math.isfinite(rate):
+                    ref_ts = pos.last_funding_at or pos.opened_at
+                    if ref_ts.tzinfo is None:
+                        ref_ts = ref_ts.replace(tzinfo=timezone.utc)
+                    elapsed_hours = (now_utc - ref_ts).total_seconds() / 3600.0
+                    if elapsed_hours >= 1.0:
+                        whole_hours = min(24, int(elapsed_hours))
+                        # Positive funding_delta = cost paid; negative = funding credit received
+                        funding_delta = round((px * pos.quantity) * rate * whole_hours * direction, 6)
+                        pos.funding_paid = round((pos.funding_paid or 0.0) + funding_delta, 6)
+                        pos.realised_pnl = round((pos.realised_pnl or 0.0) - funding_delta, 6)
+                        pos.last_funding_at = ref_ts + timedelta(hours=whole_hours)
+                        self.scribe.record_event(
+                            event_type="PAPER_FUNDING_ACCRUED",
+                            actor="PAPER_ENGINE",
+                            proposal_uid=pos.proposal_uid,
+                            symbol=pos.symbol,
+                            summary=(
+                                f"Accrued {whole_hours}h funding on {pos.side} {pos.symbol} "
+                                f"(rate={rate * 100:.4f}%/h): {'paid' if funding_delta >= 0 else 'received'} "
+                                f"${abs(funding_delta):.6f}."
+                            ),
+                            payload={
+                                "position_uid": pos.position_uid,
+                                "hours": whole_hours,
+                                "funding_rate_hourly": rate,
+                                "funding_delta_usd": funding_delta,
+                                "cumulative_funding_paid": pos.funding_paid,
+                            },
+                            commit=False,
+                        )
 
             # Check Stop-Loss / Take-Profit triggers
             hit_sl = (pos.side == "LONG" and px <= pos.stop_loss) or (pos.side == "SHORT" and px >= pos.stop_loss)
@@ -285,11 +400,12 @@ class PaperTradingEngine:
         init_eq = self.settings.paper_initial_equity
         realised_closed = sum(p.realised_pnl for p in closed_pos)
         open_fees = sum(p.fees_paid for p in open_pos)
+        open_funding = sum(p.funding_paid for p in open_pos)
         unrealised = sum(p.unrealised_pnl for p in open_pos)
         margin_used = sum(p.margin_usd for p in open_pos)
         total_open_risk_usd = sum(p.risk_usd for p in open_pos)
 
-        equity = init_eq + realised_closed - open_fees + unrealised
+        equity = init_eq + realised_closed - open_fees - open_funding + unrealised
         available_balance = max(0.0, equity - margin_used)
         peak_equity = max(prev_acct.peak_equity, equity, init_eq)
         drawdown_pct = ((peak_equity - equity) / peak_equity * 100.0) if peak_equity > 0 else 0.0
@@ -378,7 +494,7 @@ class PaperTradingEngine:
             equity=round(equity, 4),
             available_balance=round(available_balance, 4),
             margin_used=round(margin_used, 4),
-            realised_pnl=round(realised_closed - open_fees, 4),
+            realised_pnl=round(realised_closed - open_fees - open_funding, 4),
             unrealised_pnl=round(unrealised, 4),
             peak_equity=round(peak_equity, 4),
             drawdown_pct=round(drawdown_pct, 4),

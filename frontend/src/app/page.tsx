@@ -1242,11 +1242,12 @@ export default function TradingTerminalPage() {
                   <div className="flex flex-wrap items-center gap-1.5">
                     {(() => {
                       const rejectStageByActor: Record<string, number> = {
-                        GUARD: 1,       // RISK_VALIDATED
-                        JUDGE: 2,       // DEBATED
-                        BANKER: 3,      // ALLOCATED
-                        RISK_ENGINE: 4, // FINAL_RISK_APPROVED
-                        SNIPER: 5,      // EXECUTING
+                        CONFLICT_RESOLVER: 0, // RESEARCHED (opposing signals)
+                        GUARD: 1,             // RISK_VALIDATED
+                        JUDGE: 2,             // DEBATED
+                        BANKER: 3,            // ALLOCATED
+                        RISK_ENGINE: 4,       // FINAL_RISK_APPROVED
+                        SNIPER: 5,            // EXECUTING
                       };
                       const isRejected = p.state === "REJECTED";
                       const failedIdx = isRejected ? (rejectStageByActor[p.rejected_by] ?? 0) : -1;

@@ -468,13 +468,16 @@ def sync_market_data(
     paper = PaperTradingEngine(db, settings)
     open_pos = paper.get_open_positions("PAPER")
     if open_pos:
-        prices = {}
+        prices: dict[str, float] = {}
+        funding_rates: dict[str, float] = {}
         for p in open_pos:
             snap = mds.get_latest_snapshot(p.symbol)
             if snap:
                 prices[p.symbol] = snap["mid_price"]
+                if snap.get("funding_rate") is not None:
+                    funding_rates[p.symbol] = float(snap["funding_rate"])
         if prices:
-            paper.mark_to_market(prices)
+            paper.mark_to_market(prices, funding_rates=funding_rates)
     return result
 
 
@@ -845,6 +848,8 @@ def list_positions(
                 "side": p.side,
                 "strategy_name": p.strategy_name,
                 "quantity": p.quantity,
+                "proposal_uid": p.proposal_uid,
+                "planned_entry_price": p.planned_entry_price,
                 "entry_price": p.entry_price,
                 "current_price": p.current_price,
                 "notional_usd": p.notional_usd,
@@ -853,7 +858,18 @@ def list_positions(
                 "stop_loss": p.stop_loss,
                 "take_profit": p.take_profit,
                 "liquidation_price": p.liquidation_price,
+                "planned_risk_usd": p.planned_risk_usd,
                 "risk_usd": p.risk_usd,
+                "actual_stop_distance_pct": p.actual_stop_distance_pct,
+                "entry_slippage_bps": p.entry_slippage_bps,
+                "mfe_usd": p.mfe_usd,
+                "mae_usd": p.mae_usd,
+                "mfe_pct": p.mfe_pct,
+                "mae_pct": p.mae_pct,
+                "mfe_r": p.mfe_r,
+                "mae_r": p.mae_r,
+                "mfe_at": p.mfe_at.isoformat() if p.mfe_at else None,
+                "mae_at": p.mae_at.isoformat() if p.mae_at else None,
                 "unrealised_pnl": p.unrealised_pnl,
                 "realised_pnl": p.realised_pnl,
                 "fees_paid": p.fees_paid,

@@ -37,6 +37,7 @@ class AutoPilotWorker:
         self.cycles_completed: int = 0
         self._last_sync_mono: float = 0.0
         self._last_pipeline_mono: float = 0.0
+        self._last_prune_mono: float = 0.0
         self._task: Optional[asyncio.Task] = None
         self._stop_event: Optional[asyncio.Event] = None
 
@@ -97,13 +98,21 @@ class AutoPilotWorker:
             mds.sync_instruments_and_snapshots()
             open_pos = paper.get_open_positions("PAPER")
             if open_pos:
-                prices = {}
+                prices: dict[str, float] = {}
+                funding_rates: dict[str, float] = {}
                 for p in open_pos:
                     snap = mds.get_latest_snapshot(p.symbol)
                     if snap:
                         prices[p.symbol] = snap["mid_price"]
+                        if snap.get("funding_rate") is not None:
+                            funding_rates[p.symbol] = float(snap["funding_rate"])
                 if prices:
-                    paper.mark_to_market(prices)
+                    paper.mark_to_market(prices, funding_rates=funding_rates)
+            # Periodic snapshot retention pruning (at most once every 6 hours)
+            now_mono = time.monotonic()
+            if (now_mono - self._last_prune_mono) >= 21600.0:
+                mds.prune_old_snapshots()
+                self._last_prune_mono = now_mono
             self.last_sync_at = datetime.now(timezone.utc).isoformat()
 
     def _run_pipeline_pass(self) -> None:

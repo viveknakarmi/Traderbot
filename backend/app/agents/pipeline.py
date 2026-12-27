@@ -212,6 +212,7 @@ class MultiAgentTradingPipeline:
                     )
                 evidence = {
                     "snapshot": snap,
+                    "proposal_snapshot_at": snap.get("observed_at"),
                     "indicators": sig.indicators,
                     "llm_notes": llm_out if isinstance(llm_out, dict) else None,
                     "data_is_stale": snap["is_stale"],
@@ -339,6 +340,34 @@ class MultiAgentTradingPipeline:
                 "GUARD",
                 f"Negative/zero expected value after costs (${expected_value_usd:.4f}) under conservative win-rate prior ({conservative_win_prob:.2%}).",
             )
+
+        # Deterministic portfolio-capacity pre-checks BEFORE expensive JUDGE LLM debate.
+        # Note: _run_final_risk_validation still independently re-validates every trade right before SNIPER.
+        precheck_reasons: list[str] = []
+        if len(open_positions) >= self.settings.max_concurrent_positions:
+            precheck_reasons.append(
+                f"Maximum concurrent positions reached ({len(open_positions)}/{self.settings.max_concurrent_positions})."
+            )
+        if any(p.symbol.upper() == proposal.symbol.upper() for p in open_positions):
+            precheck_reasons.append(f"Equivalent position already exists for {proposal.symbol}.")
+        if len(correlated_open) >= self.settings.max_correlated_positions:
+            precheck_reasons.append(
+                f"Correlation limit reached for group '{target_group}' "
+                f"({len(correlated_open)}/{self.settings.max_correlated_positions})."
+            )
+        existing_risk_usd = sum(float(p.risk_usd or 0.0) for p in open_positions)
+        projected_open_risk_pct = (
+            ((existing_risk_usd + sizing.risk_amount_usd) / acct.equity) * 100.0
+            if acct.equity > 0
+            else 100.0
+        )
+        if projected_open_risk_pct > self.settings.max_total_open_risk_pct + 1e-6:
+            precheck_reasons.append(
+                f"Total open risk ({projected_open_risk_pct:.3f}%) would exceed cap "
+                f"({self.settings.max_total_open_risk_pct:.2f}%)."
+            )
+        if precheck_reasons:
+            return self._reject_proposal(proposal, "GUARD", "; ".join(precheck_reasons))
 
         proposal.state = transition_proposal_state(proposal.state, ProposalState.RISK_VALIDATED).value
         self.db.commit()
@@ -485,6 +514,8 @@ class MultiAgentTradingPipeline:
             "bear": bear_case,
             "adjudicator": {"verdict": verdict, "rationale": rationale},
             "models": {"bull": bull_model, "bear": bear_model, "adjudicator": adj_model},
+            "judge_snapshot_at": snap.get("observed_at"),
+            "judge_completed_at": datetime.now(timezone.utc).isoformat(),
         }
         proposal.judge_debate_json = debate_payload
         proposal.judge_verdict = verdict
@@ -540,6 +571,7 @@ class MultiAgentTradingPipeline:
             "side": proposal.side,
             "strategy_name": proposal.strategy_name,
             "order_type": order_type,
+            "planned_entry_price": proposal.entry_price,
             "entry_price": proposal.entry_price,
             "stop_loss": proposal.stop_loss,
             "take_profit": proposal.take_profit,
@@ -547,6 +579,7 @@ class MultiAgentTradingPipeline:
             "notional_usd": sizing.notional_usd,
             "margin_required_usd": sizing.margin_required_usd,
             "effective_leverage": sizing.effective_leverage,
+            "planned_risk_usd": sizing.risk_amount_usd,
             "risk_amount_usd": sizing.risk_amount_usd,
             "max_loss_usd": sizing.max_loss_usd,
             "liquidation_price": sizing.liquidation_price,
@@ -579,15 +612,85 @@ class MultiAgentTradingPipeline:
         ctrl, acct = self.paper_engine.ensure_initialized()
         open_positions = self.paper_engine.get_open_positions("PAPER")
         snap = self.market_data.get_latest_snapshot(proposal.symbol)
+        # Refresh live snapshot if JUDGE/pipeline latency aged the snapshot (>15s) or it is stale
+        if snap is None or snap["is_stale"] or float(snap.get("age_seconds", 0.0)) > 15.0:
+            snap = self.market_data.refresh_symbol_snapshot(proposal.symbol)
+
         is_stale = True if snap is None else bool(snap["is_stale"])
         exec_health = self.sniper.health_check()
-        ticket = proposal.banker_ticket_json or {}
+        ticket = dict(proposal.banker_ticket_json or {})
         guard = proposal.guard_analysis_json or {}
+
+        # Re-price & re-validate trade geometry against the refreshed live market price
+        effective_entry = proposal.entry_price
+        if snap is not None and not is_stale and float(snap.get("mid_price") or 0.0) > 0:
+            live_mid = float(snap["mid_price"])
+            drift_pct = abs(live_mid - proposal.entry_price) / proposal.entry_price * 100.0
+            if drift_pct > self.settings.max_slippage_pct + 1e-6:
+                return self._reject_proposal(
+                    proposal,
+                    "RISK_ENGINE",
+                    f"Market drifted {drift_pct:.3f}% during pipeline latency (planned={proposal.entry_price}, "
+                    f"live={live_mid}, max_slippage={self.settings.max_slippage_pct:.2f}%).",
+                )
+
+            side_u = proposal.side.upper()
+            if (side_u == "LONG" and not (proposal.stop_loss < live_mid < proposal.take_profit)) or (
+                side_u == "SHORT" and not (proposal.take_profit < live_mid < proposal.stop_loss)
+            ):
+                return self._reject_proposal(
+                    proposal,
+                    "RISK_ENGINE",
+                    f"Refreshed live price ({live_mid}) invalidated original SL ({proposal.stop_loss}) / TP ({proposal.take_profit}).",
+                )
+
+            inst = self.db.execute(select(Instrument).where(Instrument.symbol == proposal.symbol)).scalar_one_or_none()
+            refreshed_sizing = self.risk_engine.calculate_position_size(
+                account_equity=acct.equity,
+                available_balance=acct.available_balance,
+                entry_price=live_mid,
+                stop_loss=proposal.stop_loss,
+                side=proposal.side,
+                sz_decimals=inst.sz_decimals if inst else 4,
+                min_order_size=inst.min_order_size if inst else 0.001,
+                instrument_max_leverage=inst.max_leverage if inst else 2.0,
+            )
+            if not refreshed_sizing.approved:
+                return self._reject_proposal(
+                    proposal,
+                    "RISK_ENGINE",
+                    f"Refreshed sizing rejected at live price {live_mid}: {refreshed_sizing.reason}",
+                )
+
+            refreshed_rr = abs(proposal.take_profit - live_mid) / abs(live_mid - proposal.stop_loss)
+            if refreshed_rr < 1.5:
+                return self._reject_proposal(
+                    proposal,
+                    "RISK_ENGINE",
+                    f"Refreshed R:R ({refreshed_rr:.2f}) at live price {live_mid} fell below minimum 1.50.",
+                )
+
+            effective_entry = live_mid
+            ticket["planned_entry_price"] = ticket.get("planned_entry_price", proposal.entry_price)
+            ticket["planned_risk_usd"] = ticket.get("planned_risk_usd", ticket.get("risk_amount_usd"))
+            ticket["entry_price"] = live_mid
+            ticket["quantity"] = refreshed_sizing.quantity
+            ticket["notional_usd"] = refreshed_sizing.notional_usd
+            ticket["margin_required_usd"] = refreshed_sizing.margin_required_usd
+            ticket["effective_leverage"] = refreshed_sizing.effective_leverage
+            ticket["risk_amount_usd"] = refreshed_sizing.risk_amount_usd
+            ticket["max_loss_usd"] = refreshed_sizing.max_loss_usd
+            ticket["liquidation_price"] = refreshed_sizing.liquidation_price
+            ticket["refreshed_snapshot_at"] = snap.get("observed_at")
+            ticket["ticket_hash"] = hash_payload(
+                f"{ticket.get('proposal_uid')}:{ticket.get('symbol')}:{ticket['quantity']}:{ticket.get('stop_loss')}"
+            )
+            proposal.banker_ticket_json = ticket
 
         check = self.risk_engine.validate_portfolio_risk(
             symbol=proposal.symbol,
             side=proposal.side,
-            entry_price=proposal.entry_price,
+            entry_price=effective_entry,
             stop_loss=proposal.stop_loss,
             take_profit=proposal.take_profit,
             account_equity=acct.equity,
@@ -611,6 +714,8 @@ class MultiAgentTradingPipeline:
             "reasons": check.reasons,
             "breach_type": check.breach_type,
             "metrics": check.metrics,
+            "refreshed_snapshot_at": snap.get("observed_at") if snap else None,
+            "refreshed_mid_price": snap.get("mid_price") if snap else None,
         }
         if not check.approved:
             return self._reject_proposal(proposal, "RISK_ENGINE", "; ".join(check.reasons))
@@ -698,6 +803,48 @@ class MultiAgentTradingPipeline:
         )
         return False
 
+    def _resolve_opposing_signal_conflicts(self, proposals: list[TradeProposal]) -> list[TradeProposal]:
+        """
+        Deterministic conflict layer BEFORE GUARD/JUDGE:
+        If different strategies emit opposing LONG and SHORT signals on the same instrument
+        within the same cycle, mark all conflicting proposals as REJECTED with full audit trail
+        instead of evaluating them independently or letting an LLM pick a winner.
+        """
+        by_symbol: dict[str, list[TradeProposal]] = {}
+        for prop in proposals:
+            by_symbol.setdefault(prop.symbol, []).append(prop)
+
+        clear_proposals: list[TradeProposal] = []
+        for sym, group in by_symbol.items():
+            sides = {p.side.upper() for p in group}
+            if len(sides) > 1:
+                desc_parts = [f"{p.strategy_name}:{p.side}" for p in group]
+                candle_times = sorted(
+                    {str((p.evidence_json or {}).get("candle_open_time", "")) for p in group}
+                )
+                reason = (
+                    f"Opposing same-cycle signals on {sym} ({', '.join(desc_parts)}); "
+                    "rejected conservatively under deterministic conflict policy."
+                )
+                self.scribe.record_event(
+                    event_type="SIGNAL_CONFLICT",
+                    actor="CONFLICT_RESOLVER",
+                    severity="WARNING",
+                    symbol=sym,
+                    summary=reason,
+                    payload={
+                        "symbol": sym,
+                        "proposal_uids": [p.proposal_uid for p in group],
+                        "strategies": desc_parts,
+                        "candle_open_times": candle_times,
+                    },
+                )
+                for p in group:
+                    self._reject_proposal(p, "CONFLICT_RESOLVER", reason)
+            else:
+                clear_proposals.extend(group)
+        return clear_proposals
+
     # ------------------------------------------------------------------
     # AGENT 1: BOSS — Fund Manager Coordinator
     # ------------------------------------------------------------------
@@ -737,7 +884,20 @@ class MultiAgentTradingPipeline:
         proposals.extend(self._run_analyst_agent("MINER", "GOLD", gold_syms, interval=interval))
 
         results: list[dict[str, Any]] = []
+        active_proposals = self._resolve_opposing_signal_conflicts(proposals)
         for prop in proposals:
+            if prop.state == ProposalState.REJECTED.value:
+                results.append(
+                    {
+                        "proposal_uid": prop.proposal_uid,
+                        "symbol": prop.symbol,
+                        "state": prop.state,
+                        "rejected_by": prop.rejected_by,
+                        "reason": prop.rejection_reason,
+                    }
+                )
+
+        for prop in active_proposals:
             if not self._run_guard(prop):
                 results.append({"proposal_uid": prop.proposal_uid, "symbol": prop.symbol, "state": prop.state, "rejected_by": prop.rejected_by, "reason": prop.rejection_reason})
                 continue
