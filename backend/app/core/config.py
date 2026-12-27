@@ -94,6 +94,15 @@ class Settings(BaseSettings):
     shadow_timeout_seconds: int = 120
     wave_max_signal_age_seconds: int = 180
 
+    # Phase 2: Stream B (AI discovery) — PAPER-only, isolated virtual ledger. OFF by default.
+    stream_b_initial_equity: float = 10000.0
+    stream_b_max_llm_calls_per_cycle: int = 3
+    stream_b_max_hypotheses_per_analyst: int = 2
+    stream_b_min_stop_atr_mult: float = 1.0
+    stream_b_max_stop_atr_mult: float = 3.0
+    stream_b_min_rr: float = 1.5
+    stream_b_max_rr: float = 3.0
+
     # Optional Per-Agent Model Overrides (format: "provider:model")
     agent_model_boss: str = ""
     agent_model_hunter: str = ""
@@ -169,6 +178,7 @@ class Settings(BaseSettings):
                 "shadow_max_llm_calls_per_day": self.shadow_max_llm_calls_per_day,
                 "shadow_max_llm_calls_per_cycle": self.shadow_max_llm_calls_per_cycle,
                 "wave_max_signal_age_seconds": self.wave_max_signal_age_seconds,
+                "stream_b_max_llm_calls_per_cycle": self.stream_b_max_llm_calls_per_cycle,
             },
         }
 

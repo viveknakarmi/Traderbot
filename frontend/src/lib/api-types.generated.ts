@@ -139,6 +139,16 @@ export interface KillSwitchRequest {
   reason?: string;
 }
 
+export interface LearningAnalyticsResponse {
+  attribution: Record<string, unknown>;
+  benchmarks: Record<string, unknown>;
+  confidence_calibration: Record<string, unknown>[];
+  generated_at: string;
+  governance_note: string;
+  stream_b_enabled: boolean;
+  streams: Record<string, unknown>;
+}
+
 export interface LoginRequest {
   password: string;
   username: string;
@@ -244,6 +254,7 @@ export type ApiPath =
   | "/api/controls/reset-lockouts"
   | "/api/controls/trading-mode"
   | "/api/health"
+  | "/api/learning/analytics"
   | "/api/market-data/chart"
   | "/api/market-data/instruments"
   | "/api/market-data/intelligence"

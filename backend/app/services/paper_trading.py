@@ -19,16 +19,26 @@ from app.models.domain import (
 from app.risk.engine import estimate_liquidation_price
 
 
+STREAM_A = "stream_a_rules"
+STREAM_B = "stream_b_ai"
+
+
 class PaperTradingEngine:
     """
     Simulated paper trading engine driven by real Hyperliquid market prices.
     NEVER sends real orders to any exchange.
     """
 
-    def __init__(self, db: Session, settings: Optional[Settings] = None):
+    def __init__(self, db: Session, settings: Optional[Settings] = None, stream: str = STREAM_A):
         self.db = db
         self.settings = settings or get_settings()
         self.scribe = ScribeAgent(db)
+        self.stream = stream
+
+    def _initial_equity(self) -> float:
+        if self.stream == STREAM_B:
+            return float(self.settings.stream_b_initial_equity)
+        return float(self.settings.paper_initial_equity)
 
     def ensure_initialized(self) -> tuple[SystemControl, AccountState]:
         ctrl = self.db.execute(select(SystemControl).where(SystemControl.id == 1)).scalar_one_or_none()
@@ -49,7 +59,7 @@ class PaperTradingEngine:
         latest_acct = (
             self.db.execute(
                 select(AccountState)
-                .where(AccountState.mode == "PAPER")
+                .where(AccountState.mode == "PAPER", AccountState.research_stream == self.stream)
                 .order_by(desc(AccountState.recorded_at))
                 .limit(1)
             )
@@ -57,9 +67,10 @@ class PaperTradingEngine:
             .first()
         )
         if latest_acct is None:
-            init_eq = self.settings.paper_initial_equity
+            init_eq = self._initial_equity()
             latest_acct = AccountState(
                 mode="PAPER",
+                research_stream=self.stream,
                 equity=init_eq,
                 available_balance=init_eq,
                 margin_used=0.0,
@@ -81,7 +92,11 @@ class PaperTradingEngine:
         return list(
             self.db.execute(
                 select(PositionRecord)
-                .where(PositionRecord.mode == mode, PositionRecord.status == "OPEN")
+                .where(
+                    PositionRecord.mode == mode,
+                    PositionRecord.status == "OPEN",
+                    PositionRecord.research_stream == self.stream,
+                )
                 .order_by(PositionRecord.opened_at.asc())
             )
             .scalars()
@@ -161,6 +176,7 @@ class PaperTradingEngine:
         order = OrderRecord(
             proposal_uid=proposal_uid,
             mode="PAPER",
+            research_stream=self.stream,
             symbol=symbol,
             side=side,
             order_type=order_type,
@@ -180,6 +196,7 @@ class PaperTradingEngine:
         pos = PositionRecord(
             proposal_uid=proposal_uid,
             mode="PAPER",
+            research_stream=self.stream,
             symbol=symbol,
             side=side,
             strategy_name=strategy_name,
@@ -392,12 +409,17 @@ class PaperTradingEngine:
 
     def _recompute_account_state(self, ctrl: SystemControl, prev_acct: AccountState) -> AccountState:
         all_positions = list(
-            self.db.execute(select(PositionRecord).where(PositionRecord.mode == "PAPER")).scalars().all()
+            self.db.execute(select(PositionRecord).where(
+                    PositionRecord.mode == "PAPER", PositionRecord.research_stream == self.stream
+                )
+            )
+            .scalars()
+            .all()
         )
         open_pos = [p for p in all_positions if p.status == "OPEN"]
         closed_pos = [p for p in all_positions if p.status == "CLOSED"]
 
-        init_eq = self.settings.paper_initial_equity
+        init_eq = self._initial_equity()
         realised_closed = sum(p.realised_pnl for p in closed_pos)
         open_fees = sum(p.fees_paid for p in open_pos)
         open_funding = sum(p.funding_paid for p in open_pos)
@@ -417,7 +439,11 @@ class PaperTradingEngine:
         day_ref = (
             self.db.execute(
                 select(AccountState)
-                .where(AccountState.mode == "PAPER", AccountState.recorded_at <= day_ago)
+                .where(
+                    AccountState.mode == "PAPER",
+                    AccountState.research_stream == self.stream,
+                    AccountState.recorded_at <= day_ago,
+                )
                 .order_by(desc(AccountState.recorded_at))
                 .limit(1)
             )
@@ -427,7 +453,11 @@ class PaperTradingEngine:
         week_ref = (
             self.db.execute(
                 select(AccountState)
-                .where(AccountState.mode == "PAPER", AccountState.recorded_at <= week_ago)
+                .where(
+                    AccountState.mode == "PAPER",
+                    AccountState.research_stream == self.stream,
+                    AccountState.recorded_at <= week_ago,
+                )
                 .order_by(desc(AccountState.recorded_at))
                 .limit(1)
             )
@@ -440,8 +470,10 @@ class PaperTradingEngine:
         weekly_pnl_pct = ((equity - week_base) / week_base * 100.0) if week_base > 0 else 0.0
         total_open_risk_pct = (total_open_risk_usd / equity * 100.0) if equity > 0 else 0.0
 
-        # Deterministic lockout triggers on breach
-        if drawdown_pct >= self.settings.max_drawdown_pct and not ctrl.drawdown_lockout:
+        # Deterministic lockout triggers on breach (global SystemControl flags belong to Stream A only;
+        # Stream B enforces its own limits from its isolated ledger so neither stream can lock the other).
+        is_control_stream = self.stream == STREAM_A
+        if is_control_stream and drawdown_pct >= self.settings.max_drawdown_pct and not ctrl.drawdown_lockout:
             ctrl.drawdown_lockout = True
             self.db.add(
                 RiskEvent(
@@ -462,7 +494,7 @@ class PaperTradingEngine:
                 summary=f"Drawdown lockout triggered: {drawdown_pct:.2f}% >= {self.settings.max_drawdown_pct:.2f}%.",
                 commit=False,
             )
-        if daily_pnl_pct <= -self.settings.max_daily_loss_pct and not ctrl.daily_loss_lockout:
+        if is_control_stream and daily_pnl_pct <= -self.settings.max_daily_loss_pct and not ctrl.daily_loss_lockout:
             ctrl.daily_loss_lockout = True
             self.db.add(
                 RiskEvent(
@@ -475,7 +507,7 @@ class PaperTradingEngine:
                     requires_owner_reset=True,
                 )
             )
-        if weekly_pnl_pct <= -self.settings.max_weekly_loss_pct and not ctrl.weekly_loss_lockout:
+        if is_control_stream and weekly_pnl_pct <= -self.settings.max_weekly_loss_pct and not ctrl.weekly_loss_lockout:
             ctrl.weekly_loss_lockout = True
             self.db.add(
                 RiskEvent(
@@ -491,6 +523,7 @@ class PaperTradingEngine:
 
         new_state = AccountState(
             mode="PAPER",
+            research_stream=self.stream,
             equity=round(equity, 4),
             available_balance=round(available_balance, 4),
             margin_used=round(margin_used, 4),
@@ -517,7 +550,9 @@ class PaperTradingEngine:
         closed_paper_trades = (
             self.db.execute(
                 select(PositionRecord).where(
-                    PositionRecord.mode == "PAPER", PositionRecord.status == "CLOSED"
+                    PositionRecord.mode == "PAPER",
+                    PositionRecord.status == "CLOSED",
+                    PositionRecord.research_stream == STREAM_A,
                 )
             )
             .scalars()

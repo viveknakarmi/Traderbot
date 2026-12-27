@@ -29,10 +29,11 @@ class IsolatedExecutionService:
     - Defaults to PAPER mode. LIVE execution is hard-blocked unless explicitly unlocked by owner.
     """
 
-    def __init__(self, db: Session, settings: Optional[Settings] = None):
+    def __init__(self, db: Session, settings: Optional[Settings] = None, stream: str = "stream_a_rules"):
         self.db = db
         self.settings = settings or get_settings()
-        self.paper_engine = PaperTradingEngine(db, self.settings)
+        self.stream = stream
+        self.paper_engine = PaperTradingEngine(db, self.settings, stream=stream)
         self.scribe = ScribeAgent(db)
 
     def health_check(self) -> dict[str, Any]:
@@ -86,11 +87,15 @@ class IsolatedExecutionService:
         ctrl, _ = self.paper_engine.ensure_initialized()
         if ctrl.kill_switch_active:
             raise ExecutionSecurityError("SNIPER blocked: Emergency kill switch is ACTIVE.")
-        if ctrl.drawdown_lockout or ctrl.daily_loss_lockout or ctrl.weekly_loss_lockout:
+        if self.stream == "stream_a_rules" and (
+            ctrl.drawdown_lockout or ctrl.daily_loss_lockout or ctrl.weekly_loss_lockout
+        ):
             raise ExecutionSecurityError("SNIPER blocked: Risk lockout is active and requires owner intervention.")
 
         self.validate_ticket_independently(ticket)
         mode = ctrl.trading_mode.upper()
+        if self.stream != "stream_a_rules" and mode != "PAPER":
+            raise ExecutionSecurityError("SNIPER blocked: AI discovery stream is PAPER-only and can never trade TESTNET/LIVE.")
 
         if mode == "PAPER":
             return self.paper_engine.execute_paper_ticket(ticket, market_price=live_market_price)

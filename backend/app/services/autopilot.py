@@ -9,13 +9,14 @@ import threading
 import time
 from typing import Any, Optional
 
+from app.agents.discovery import AIDiscoveryEngine
 from app.agents.pipeline import MultiAgentTradingPipeline
 from app.agents.scribe import ScribeAgent
 from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.db.session import SessionLocal, get_sqlite_lock_metrics
 from app.services.market_data import MarketDataService
-from app.services.paper_trading import PaperTradingEngine
+from app.services.paper_trading import STREAM_A, STREAM_B, PaperTradingEngine
 
 logger = get_logger(__name__)
 
@@ -161,24 +162,26 @@ class AutoPilotWorker:
         t_start = time.monotonic()
         settings = get_settings()
         with SessionLocal() as db:
-            paper = PaperTradingEngine(db, settings)
+            paper = PaperTradingEngine(db, settings, stream=STREAM_A)
             ctrl, _ = paper.ensure_initialized()
             if ctrl.kill_switch_active:
                 return
             mds = MarketDataService(db, settings)
             mds.sync_instruments_and_snapshots()
-            open_pos = paper.get_open_positions("PAPER")
-            if open_pos:
-                prices: dict[str, float] = {}
-                funding_rates: dict[str, float] = {}
-                for p in open_pos:
-                    snap = mds.get_latest_snapshot(p.symbol)
-                    if snap:
-                        prices[p.symbol] = snap["mid_price"]
-                        if snap.get("funding_rate") is not None:
-                            funding_rates[p.symbol] = float(snap["funding_rate"])
-                if prices:
-                    paper.mark_to_market(prices, funding_rates=funding_rates)
+            for stream_name in (STREAM_A, STREAM_B):
+                stream_paper = paper if stream_name == STREAM_A else PaperTradingEngine(db, settings, stream=stream_name)
+                open_pos = stream_paper.get_open_positions("PAPER")
+                if open_pos:
+                    prices: dict[str, float] = {}
+                    funding_rates: dict[str, float] = {}
+                    for p in open_pos:
+                        snap = mds.get_latest_snapshot(p.symbol)
+                        if snap:
+                            prices[p.symbol] = snap["mid_price"]
+                            if snap.get("funding_rate") is not None:
+                                funding_rates[p.symbol] = float(snap["funding_rate"])
+                    if prices:
+                        stream_paper.mark_to_market(prices, funding_rates=funding_rates)
             # Periodic snapshot retention pruning (at most once every 6 hours)
             now_mono = time.monotonic()
             if (now_mono - self._last_prune_mono) >= 21600.0:
@@ -223,6 +226,13 @@ class AutoPilotWorker:
                     summary=f"Auto-Pilot cycle #{self.cycles_completed}: {res.get('proposals_total', 0)} proposals, {res.get('executed', 0)} executed.",
                     payload={"cycle": self.cycles_completed, "status": res.get("status")},
                 )
+                # Phase 2: Optional isolated Stream B (AI discovery) — OFF by default
+                if settings.enable_stream_b_ai_discovery and ctrl.trading_mode.upper() == "PAPER":
+                    try:
+                        b_res = AIDiscoveryEngine(db, settings).run_stream_b_cycle(interval="1h")
+                        logger.info("stream_b_cycle_completed", result=b_res)
+                    except Exception as b_exc:
+                        logger.warning("stream_b_cycle_error", error=str(b_exc))
         finally:
             pipeline_run_lock.release()
 

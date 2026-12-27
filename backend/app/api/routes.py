@@ -69,6 +69,7 @@ from app.schemas.api import (
     HealthResponse,
     InviteUserRequest,
     KillSwitchRequest,
+    LearningAnalyticsResponse,
     LoginRequest,
     MarketIntelligenceResponse,
     MfaCodeRequest,
@@ -84,6 +85,7 @@ from app.schemas.api import (
 )
 from app.services.autopilot import autopilot_worker, pipeline_run_lock
 from app.services.intelligence import MarketIntelligenceService
+from app.services.learning import LearningAnalyticsService
 from app.services.market_data import MarketDataService, SUPPORTED_INTERVALS, classify_asset
 from app.services.paper_trading import PaperTradingEngine
 from app.strategies.engine import DEFAULT_STRATEGY_ENABLED, DEFAULT_STRATEGY_PARAMS, candles_to_df, compute_rsi
@@ -779,6 +781,16 @@ def get_shadow_decisions(
     )
 
 
+@router.get("/learning/analytics", response_model=LearningAnalyticsResponse)
+def get_learning_analytics(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    _owner: dict = Depends(get_current_owner),
+):
+    """Read-only Phase 3 A/B stream performance, attribution, confidence calibration & benchmarks."""
+    return LearningAnalyticsService(db, settings).build_report()
+
+
 @router.get("/shadow/counterfactuals", response_model=CounterfactualsListResponse)
 def get_shadow_counterfactuals(
     limit: int = Query(default=100, ge=1, le=500),
@@ -1000,10 +1012,10 @@ def close_position(
     settings: Settings = Depends(get_settings),
     _owner: dict = Depends(get_current_owner),
 ):
-    paper = PaperTradingEngine(db, settings)
     pos = db.execute(select(PositionRecord).where(PositionRecord.position_uid == position_uid)).scalar_one_or_none()
     if pos is None or pos.status != "OPEN":
         raise HTTPException(status_code=404, detail="Open position not found")
+    paper = PaperTradingEngine(db, settings, stream=pos.research_stream)
     exit_px = payload.exit_price
     if exit_px is None:
         snap = MarketDataService(db, settings).get_latest_snapshot(pos.symbol)
@@ -1013,17 +1025,28 @@ def close_position(
 
 @router.get("/performance")
 def get_performance(
+    stream: str = Query(default="stream_a_rules"),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
     _owner: dict = Depends(get_current_owner),
 ):
     states = (
-        db.execute(select(AccountState).where(AccountState.mode == "PAPER").order_by(AccountState.recorded_at.asc()).limit(500))
+        db.execute(
+            select(AccountState)
+            .where(AccountState.mode == "PAPER", AccountState.research_stream == stream)
+            .order_by(AccountState.recorded_at.asc())
+            .limit(500)
+        )
         .scalars()
         .all()
     )
     closed = (
-        db.execute(select(PositionRecord).where(PositionRecord.status == "CLOSED"))
+        db.execute(
+            select(PositionRecord).where(
+                PositionRecord.status == "CLOSED",
+                PositionRecord.research_stream == stream,
+            )
+        )
         .scalars()
         .all()
     )

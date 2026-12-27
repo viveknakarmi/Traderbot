@@ -20,7 +20,7 @@ from app.execution.service import IsolatedExecutionService
 from app.models.domain import Instrument, StrategyConfig, TradeProposal
 from app.risk.engine import DeterministicRiskEngine, get_correlation_group
 from app.services.market_data import MarketDataService
-from app.services.paper_trading import PaperTradingEngine
+from app.services.paper_trading import STREAM_A, PaperTradingEngine
 from app.strategies.engine import DEFAULT_STRATEGY_ENABLED, DEFAULT_STRATEGY_PARAMS, QuantitativeStrategyEngine
 
 logger = get_logger(__name__)
@@ -33,16 +33,17 @@ class MultiAgentTradingPipeline:
     No stage can be skipped. Any rejection immediately terminates the proposal.
     """
 
-    def __init__(self, db: Session, settings: Optional[Settings] = None):
+    def __init__(self, db: Session, settings: Optional[Settings] = None, stream: str = STREAM_A):
         self.db = db
         self.settings = settings or get_settings()
+        self.stream = stream
         self.market_data = MarketDataService(db, self.settings)
         self.strategy_engine = QuantitativeStrategyEngine()
         self.risk_engine = DeterministicRiskEngine(self.settings)
         self.llm = LLMClient(self.settings)
         self.scribe = ScribeAgent(db)
-        self.paper_engine = PaperTradingEngine(db, self.settings)
-        self.sniper = IsolatedExecutionService(db, self.settings)
+        self.paper_engine = PaperTradingEngine(db, self.settings, stream=stream)
+        self.sniper = IsolatedExecutionService(db, self.settings, stream=stream)
 
     def _get_enabled_strategies(self) -> dict[str, dict[str, Any]]:
         rows = list(self.db.execute(select(StrategyConfig)).scalars().all())
@@ -81,6 +82,7 @@ class MultiAgentTradingPipeline:
             self.db.execute(
                 select(TradeProposal)
                 .where(
+                    TradeProposal.research_stream == self.stream,
                     TradeProposal.symbol == symbol,
                     TradeProposal.strategy_name == strategy_name,
                     TradeProposal.side == side,
@@ -234,6 +236,7 @@ class MultiAgentTradingPipeline:
                     source_agent=agent_name,
                     discovery_source=discovery_source,
                     signal_uid=signal_uid,
+                    research_stream=self.stream,
                     state=ProposalState.RESEARCHED.value,
                     entry_price=sig.entry_price,
                     stop_loss=sig.stop_loss,

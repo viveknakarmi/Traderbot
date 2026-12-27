@@ -103,6 +103,9 @@ class AccountState(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     mode: Mapped[str] = mapped_column(String(16), nullable=False, index=True)  # PAPER, TESTNET, LIVE
+    research_stream: Mapped[str] = mapped_column(
+        String(32), default="stream_a_rules", nullable=False, server_default="stream_a_rules", index=True
+    )
     equity: Mapped[float] = mapped_column(Float, nullable=False)
     available_balance: Mapped[float] = mapped_column(Float, nullable=False)
     margin_used: Mapped[float] = mapped_column(Float, default=0.0)
@@ -149,6 +152,9 @@ class TradeProposal(Base):
         String(32), default="rule_based", nullable=False, server_default="rule_based"
     )
     signal_uid: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    research_stream: Mapped[str] = mapped_column(
+        String(32), default="stream_a_rules", nullable=False, server_default="stream_a_rules", index=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
@@ -240,6 +246,9 @@ class OrderRecord(Base):
     )
     proposal_uid: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
     mode: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    research_stream: Mapped[str] = mapped_column(
+        String(32), default="stream_a_rules", nullable=False, server_default="stream_a_rules", index=True
+    )
     symbol: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     side: Mapped[str] = mapped_column(String(8), nullable=False)
     order_type: Mapped[str] = mapped_column(String(16), nullable=False)  # LIMIT, MARKET
@@ -267,6 +276,9 @@ class PositionRecord(Base):
     )
     proposal_uid: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
     mode: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    research_stream: Mapped[str] = mapped_column(
+        String(32), default="stream_a_rules", nullable=False, server_default="stream_a_rules", index=True
+    )
     symbol: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     side: Mapped[str] = mapped_column(String(8), nullable=False)  # LONG, SHORT
     strategy_name: Mapped[str] = mapped_column(String(64), default="")

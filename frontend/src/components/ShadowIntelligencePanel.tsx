@@ -6,6 +6,7 @@ import {
   apiRequest,
   displaySymbol,
   type CounterfactualsListResponse,
+  type LearningAnalyticsResponse,
   type MarketIntelligenceResponse,
   type ShadowDecisionsListResponse,
 } from "@/lib/api";
@@ -103,7 +104,7 @@ export function ShadowIntelligencePanel({
   token: string;
   onOpenChart: (symbol: string) => void;
 }) {
-  const [subTab, setSubTab] = useState<"symbols" | "decisions" | "counterfactuals">("symbols");
+  const [subTab, setSubTab] = useState<"symbols" | "decisions" | "counterfactuals" | "learning">("symbols");
   const [assetFilter, setAssetFilter] = useState<"ALL" | "CRYPTO" | "EQUITY_PERP" | "GOLD">("ALL");
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -113,6 +114,7 @@ export function ShadowIntelligencePanel({
   const [intel, setIntel] = useState<MarketIntelligenceResponse | null>(null);
   const [shadow, setShadow] = useState<ShadowDecisionsListResponse | null>(null);
   const [counterfactuals, setCounterfactuals] = useState<CounterfactualsListResponse | null>(null);
+  const [learning, setLearning] = useState<LearningAnalyticsResponse | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -120,15 +122,17 @@ export function ShadowIntelligencePanel({
       setLoading(true);
       setError(null);
       try {
-        const [intelRes, shadowRes, cfRes] = await Promise.all([
+        const [intelRes, shadowRes, cfRes, learnRes] = await Promise.all([
           apiRequest<MarketIntelligenceResponse>("/api/market-data/intelligence", { token }),
           apiRequest<ShadowDecisionsListResponse>("/api/shadow/decisions?limit=100", { token }),
           apiRequest<CounterfactualsListResponse>("/api/shadow/counterfactuals?limit=100", { token }),
+          apiRequest<LearningAnalyticsResponse>("/api/learning/analytics", { token }),
         ]);
         if (!cancelled) {
           setIntel(intelRes);
           setShadow(shadowRes);
           setCounterfactuals(cfRes);
+          setLearning(learnRes);
           setLastUpdated(new Date().toISOString());
         }
       } catch (err) {
@@ -377,6 +381,16 @@ export function ShadowIntelligencePanel({
             >
               Counterfactuals ({counterfactuals?.count ?? 0})
             </button>
+            <button
+              onClick={() => setSubTab("learning")}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${
+                subTab === "learning"
+                  ? "bg-sky-600/20 text-sky-300 border border-sky-500/40"
+                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 border border-transparent"
+              }`}
+            >
+              A/B &amp; Learning
+            </button>
           </div>
 
           {subTab === "symbols" && (
@@ -621,6 +635,166 @@ export function ShadowIntelligencePanel({
             </table>
           </div>
         )}
+
+        {/* Sub-tab 4: A/B Stream Comparison & Learning Analytics (Phase 2 & 3) */}
+        {subTab === "learning" && (() => {
+          const streams = (learning?.streams || {}) as Record<string, Record<string, unknown>>;
+          const streamA = streams.stream_a_rules || {};
+          const streamB = streams.stream_b_ai || {};
+          const benchmarks = (learning?.benchmarks || {}) as Record<string, Record<string, unknown>>;
+          const btcBm = benchmarks.btc_buy_and_hold || {};
+          const attr = (learning?.attribution || {}) as Record<
+            string,
+            Array<{ key: string; trades: number; win_rate_pct: number; net_pnl_usd: number }>
+          >;
+          const byStrat = attr.by_strategy || [];
+          const byAgent = attr.by_agent || [];
+          const calRows = (learning?.confidence_calibration || []) as Array<Record<string, unknown>>;
+
+          return (
+            <div className="p-4 space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-white">Stream A — Rule-Based</span>
+                    <span className="px-1.5 py-0.5 rounded text-[10px] font-bold mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                      ACTIVE
+                    </span>
+                  </div>
+                  <div className="text-lg font-bold text-white mono mt-2">
+                    ${Number(streamA.equity ?? 10000).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    <span className={`ml-2 text-xs ${Number(streamA.net_return_pct ?? 0) >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+                      {Number(streamA.net_return_pct ?? 0) >= 0 ? "+" : ""}
+                      {Number(streamA.net_return_pct ?? 0).toFixed(2)}%
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-400 mono mt-1">
+                    Closed: {String(streamA.closed_trades ?? 0)} · Open: {String(streamA.open_positions ?? 0)} · Win: {String(streamA.win_rate_pct ?? 0)}%
+                  </div>
+                  <div className="text-[11px] text-slate-500 mono mt-0.5">
+                    Max DD: {String(streamA.max_drawdown_pct ?? 0)}% · PF: {streamA.profit_factor !== null && streamA.profit_factor !== undefined ? String(streamA.profit_factor) : "—"} · Fees: ${Number(streamA.total_fees_usd ?? 0).toFixed(2)}
+                  </div>
+                </div>
+
+                <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-white">Stream B — AI Discovery</span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold mono border ${
+                        learning?.stream_b_enabled
+                          ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                          : "bg-slate-800 text-slate-400 border-slate-700"
+                      }`}
+                    >
+                      {learning?.stream_b_enabled ? "ACTIVE (PAPER)" : "OFF (FLAG-GATED)"}
+                    </span>
+                  </div>
+                  <div className="text-lg font-bold text-white mono mt-2">
+                    ${Number(streamB.equity ?? 10000).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    <span className={`ml-2 text-xs ${Number(streamB.net_return_pct ?? 0) >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+                      {Number(streamB.net_return_pct ?? 0) >= 0 ? "+" : ""}
+                      {Number(streamB.net_return_pct ?? 0).toFixed(2)}%
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-400 mono mt-1">
+                    Closed: {String(streamB.closed_trades ?? 0)} · Open: {String(streamB.open_positions ?? 0)} · Win: {String(streamB.win_rate_pct ?? 0)}%
+                  </div>
+                  <div className="text-[11px] text-slate-500 mono mt-0.5">
+                    Isolated $10,000 PAPER ledger · Zero Stream A interference
+                  </div>
+                </div>
+
+                <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4">
+                  <div className="text-xs font-semibold text-white">Benchmarks (Matching Window)</div>
+                  <div className="mt-2 space-y-1.5 text-xs mono">
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">No-Trade Cash</span>
+                      <span className="text-slate-200">+0.00%</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">BTC Buy &amp; Hold</span>
+                      <span className={Number(btcBm.return_pct ?? 0) >= 0 ? "text-emerald-400" : "text-red-400"}>
+                        {btcBm.return_pct !== null && btcBm.return_pct !== undefined
+                          ? `${Number(btcBm.return_pct) >= 0 ? "+" : ""}${Number(btcBm.return_pct).toFixed(2)}%`
+                          : "—"}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-2">
+                    {learning?.governance_note || "Read-only evidence analytics."}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="border border-slate-800 rounded-xl overflow-hidden">
+                  <div className="px-3 py-2 bg-slate-900/60 border-b border-slate-800 text-xs font-semibold text-white">
+                    Strategy &amp; Agent Attribution (Closed Paper Trades)
+                  </div>
+                  <table className="w-full text-xs text-left">
+                    <thead className="text-slate-400 text-[10px] uppercase border-b border-slate-800">
+                      <tr>
+                        <th className="py-2 px-3">Group</th>
+                        <th className="py-2 px-3 text-right">Trades</th>
+                        <th className="py-2 px-3 text-right">Win %</th>
+                        <th className="py-2 px-3 text-right">Net PnL</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {[...byStrat.map((r) => ({ ...r, _lbl: `strat:${String(r.key)}` })), ...byAgent.map((r) => ({ ...r, _lbl: `agent:${String(r.key)}` }))].map((row) => (
+                        <tr key={row._lbl}>
+                          <td className="py-2 px-3 mono text-slate-200">{row._lbl}</td>
+                          <td className="py-2 px-3 text-right mono text-slate-300">{String(row.trades)}</td>
+                          <td className="py-2 px-3 text-right mono text-slate-300">{String(row.win_rate_pct)}%</td>
+                          <td className={`py-2 px-3 text-right mono ${Number(row.net_pnl_usd) >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+                            ${Number(row.net_pnl_usd).toFixed(2)}
+                          </td>
+                        </tr>
+                      ))}
+                      {byStrat.length === 0 && (
+                        <tr>
+                          <td colSpan={4} className="py-6 text-center text-slate-500">No closed trades yet.</td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="border border-slate-800 rounded-xl overflow-hidden">
+                  <div className="px-3 py-2 bg-slate-900/60 border-b border-slate-800 text-xs font-semibold text-white">
+                    AI Confidence Calibration (Requires n &gt;= 20 / bucket)
+                  </div>
+                  <table className="w-full text-xs text-left">
+                    <thead className="text-slate-400 text-[10px] uppercase border-b border-slate-800">
+                      <tr>
+                        <th className="py-2 px-3">Band</th>
+                        <th className="py-2 px-3 text-right">n</th>
+                        <th className="py-2 px-3 text-right">Pred Conf</th>
+                        <th className="py-2 px-3 text-right">Emp Win</th>
+                        <th className="py-2 px-3">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {calRows.map((row) => (
+                        <tr key={String(row.bucket)}>
+                          <td className="py-2 px-3 mono text-slate-200">{String(row.bucket)}</td>
+                          <td className="py-2 px-3 text-right mono text-slate-300">{String(row.sample_size)}</td>
+                          <td className="py-2 px-3 text-right mono text-slate-300">
+                            {row.mean_confidence !== null && row.mean_confidence !== undefined ? `${(Number(row.mean_confidence) * 100).toFixed(1)}%` : "—"}
+                          </td>
+                          <td className="py-2 px-3 text-right mono text-slate-300">
+                            {row.empirical_win_rate !== null && row.empirical_win_rate !== undefined ? `${(Number(row.empirical_win_rate) * 100).toFixed(1)}%` : "—"}
+                          </td>
+                          <td className="py-2 px-3 text-[10px] mono text-amber-300">{String(row.calibration_status)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </div>
     </div>
   );

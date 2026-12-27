@@ -228,3 +228,13 @@ class CounterfactualsListResponse(BaseModel):
     count: int
     power_summary: dict[str, Any]
     outcomes: list[CounterfactualOutcomeResponse]
+
+
+class LearningAnalyticsResponse(BaseModel):
+    generated_at: str
+    stream_b_enabled: bool
+    streams: dict[str, Any]
+    benchmarks: dict[str, Any]
+    attribution: dict[str, Any]
+    confidence_calibration: list[dict[str, Any]]
+    governance_note: str
