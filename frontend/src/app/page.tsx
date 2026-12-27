@@ -27,7 +27,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { apiRequest } from "@/lib/api";
+import { apiRequest, displaySymbol } from "@/lib/api";
 import { BacktestingPanel } from "@/components/BacktestingPanel";
 import { CandlestickChart } from "@/components/CandlestickChart";
 
@@ -84,7 +84,7 @@ const AGENT_ROLES: Record<string, string> = {
   BOSS: "Fund Manager — Supervises the team & runs scheduled scans",
   HUNTER: "Crypto Scout — Watches 10 major cryptocurrencies for setups",
   ORACLE: "Stock Scout — Watches US stock perpetuals on Hyperliquid HIP-3 (NVDA, TSLA, AAPL, MSFT, etc.)",
-  MINER: "Commodities Scout — Watches gold, silver, oil & metals (PAXG, xyz:GOLD, xyz:SILVER, xyz:CL)",
+  MINER: "Commodities Scout — Watches gold, silver, oil & metals (PAXG, GOLD, SILVER, CL)",
   GUARD: "Math Skeptic — Checks fees, slippage & expected profit",
   JUDGE: "Debate Referee — Runs a Bull vs. Bear courtroom debate",
   BANKER: "Money Manager — Sizes each bet safely (max 0.25% risk)",
@@ -114,35 +114,36 @@ function describeAgentPlainEnglish(ag: any): string {
       : `Completed a full cycle: ${total} setup(s) found — ${exec} traded, ${rej} rejected by safety checks.`;
   }
   if (name === "HUNTER" || name === "ORACLE" || name === "MINER") {
+    const symLabel = displaySymbol(ag.symbol) || "markets";
     if (ag.status === "SKIPPED" && name === "ORACLE") {
       return "Waiting for stock perpetual sync — click 'Sync' to load Hyperliquid HIP-3 stocks (NVDA, TSLA, AAPL).";
     }
     if (ag.last_task === "generate_proposal") {
-      return `Found a potential setup on ${ag.symbol || "an asset"} and sent it to GUARD for independent risk math.`;
+      return `Found a potential setup on ${displaySymbol(ag.symbol) || "an asset"} and sent it to GUARD for independent risk math.`;
     }
     if (out.signals_found === 0) {
-      return `Scanned ${ag.symbol || "markets"} — prices are in a normal range with no strong breakout or extreme right now.`;
+      return `Scanned ${symLabel} — prices are in a normal range with no strong breakout or extreme right now.`;
     }
-    return `Finished scanning ${ag.symbol || "markets"}.`;
+    return `Finished scanning ${symLabel}.`;
   }
   if (name === "GUARD") {
-    if (ag.status === "REJECTED") return `Blocked ${ag.symbol || "a trade"}: ${out.reason || "risk/reward or expected profit was too weak."}`;
-    return `Validated ${ag.symbol || "a trade"} math (R:R ${out.risk_reward_ratio ?? "—"}, positive expected value after fees).`;
+    if (ag.status === "REJECTED") return `Blocked ${displaySymbol(ag.symbol) || "a trade"}: ${out.reason || "risk/reward or expected profit was too weak."}`;
+    return `Validated ${displaySymbol(ag.symbol) || "a trade"} math (R:R ${out.risk_reward_ratio ?? "—"}, positive expected value after fees).`;
   }
   if (name === "JUDGE") {
     const verdict = out?.adjudicator?.verdict;
     if (ag.status === "REJECTED" || verdict === "KILL") {
-      return `Killed ${ag.symbol || "a trade"} after the Bull vs. Bear debate found too much downside risk.`;
+      return `Killed ${displaySymbol(ag.symbol) || "a trade"} after the Bull vs. Bear debate found too much downside risk.`;
     }
-    return `Approved ${ag.symbol || "a trade"} after the Bull argument beat the Bear risks.`;
+    return `Approved ${displaySymbol(ag.symbol) || "a trade"} after the Bull argument beat the Bear risks.`;
   }
   if (name === "BANKER") {
-    if (ag.status === "REJECTED") return `Declined allocation for ${ag.symbol || "a trade"}: ${out.reason || "exceeds safe sizing limits."}`;
-    return `Sized ${ag.symbol || "a trade"} safely (max risk ${fmtUsd(out.risk_amount_usd)}, leverage ${out.effective_leverage ?? 1}x).`;
+    if (ag.status === "REJECTED") return `Declined allocation for ${displaySymbol(ag.symbol) || "a trade"}: ${out.reason || "exceeds safe sizing limits."}`;
+    return `Sized ${displaySymbol(ag.symbol) || "a trade"} safely (max risk ${fmtUsd(out.risk_amount_usd)}, leverage ${out.effective_leverage ?? 1}x).`;
   }
   if (name === "SNIPER") {
-    if (ag.status === "ERROR" || ag.status === "REJECTED") return `Blocked execution on ${ag.symbol || "a trade"}: ${ag.error_message || "safety check failed."}`;
-    return `Executed ${out.mode || "PAPER"} order on ${ag.symbol || "a trade"} at ${out.fill_price ?? "market price"}.`;
+    if (ag.status === "ERROR" || ag.status === "REJECTED") return `Blocked execution on ${displaySymbol(ag.symbol) || "a trade"}: ${ag.error_message || "safety check failed."}`;
+    return `Executed ${out.mode || "PAPER"} order on ${displaySymbol(ag.symbol) || "a trade"} at ${out.fill_price ?? "market price"}.`;
   }
   return ag.error_message || "Active and operating normally.";
 }
@@ -993,9 +994,9 @@ export default function TradingTerminalPage() {
                             type="button"
                             onClick={() => openChartForSymbol(m.symbol)}
                             className="hover:text-sky-400 underline decoration-slate-700 hover:decoration-sky-400 underline-offset-2 transition"
-                            title={`Open ${m.symbol} candlestick chart`}
+                            title={`Open ${displaySymbol(m.symbol)} candlestick chart`}
                           >
-                            {m.symbol}
+                            {displaySymbol(m.symbol)}
                           </button>
                         </td>
                         <td className="p-3 text-slate-400">{m.asset_class}</td>
@@ -1186,9 +1187,9 @@ export default function TradingTerminalPage() {
                   onChange={(e) => setPipeSymbolFilter(e.target.value)}
                   className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
                 >
-                  <option value="ALL">All Coins</option>
+                  <option value="ALL">All Markets</option>
                   {uniqueSymbols.map((s) => (
-                    <option key={s} value={s}>{s}</option>
+                    <option key={s} value={s}>{displaySymbol(s)}</option>
                   ))}
                 </select>
                 <select
@@ -1225,7 +1226,7 @@ export default function TradingTerminalPage() {
                 <div key={p.proposal_uid} className="rounded-xl border border-slate-800 bg-[#101722] p-3.5 sm:p-5 space-y-3 overflow-hidden">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
-                      <span className="font-bold text-sm text-white">{p.symbol}</span>
+                      <span className="font-bold text-sm text-white">{displaySymbol(p.symbol)}</span>
                       <span className={`px-2 py-0.5 rounded text-[11px] font-bold ${p.side === "LONG" ? "bg-emerald-500/15 text-emerald-400" : "bg-red-500/15 text-red-400"}`}>
                         {p.side}
                       </span>
@@ -1323,9 +1324,9 @@ export default function TradingTerminalPage() {
                           type="button"
                           onClick={() => openChartForSymbol(pos.symbol)}
                           className="hover:text-sky-400 underline decoration-slate-700 hover:decoration-sky-400 underline-offset-2 transition"
-                          title={`View ${pos.symbol} chart & position levels`}
+                          title={`View ${displaySymbol(pos.symbol)} chart & position levels`}
                         >
-                          {pos.symbol}
+                          {displaySymbol(pos.symbol)}
                         </button>
                       </td>
                       <td className={`p-3 font-bold ${pos.side === "LONG" ? "text-emerald-400" : "text-red-400"}`}>{pos.side}</td>
@@ -1521,7 +1522,7 @@ export default function TradingTerminalPage() {
                     <div className="flex items-center gap-2">
                       <span className="font-bold text-sky-400 mono">{ev.actor}</span>
                       <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] mono">{ev.event_type}</span>
-                      {ev.symbol && <span className="text-white font-semibold">{ev.symbol}</span>}
+                      {ev.symbol && <span className="text-white font-semibold">{displaySymbol(ev.symbol)}</span>}
                     </div>
                     <div className="text-slate-300">{ev.summary}</div>
                   </div>

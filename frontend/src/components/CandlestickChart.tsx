@@ -19,7 +19,7 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import { Activity, Eye, EyeOff, RefreshCw, TrendingDown, TrendingUp } from "lucide-react";
-import { apiRequest, type ChartCandlePoint, type ChartDataResponse, type ChartPositionOverlay } from "@/lib/api";
+import { apiRequest, displaySymbol, type ChartCandlePoint, type ChartDataResponse, type ChartPositionOverlay } from "@/lib/api";
 
 const TIMEFRAMES = [
   { id: "1m", label: "1m" },
@@ -435,7 +435,7 @@ export function CandlestickChart({
                 <optgroup label="Crypto Perpetuals">
                   {groupedSymbols.CRYPTO.map((s) => (
                     <option key={s.symbol} value={s.symbol}>
-                      {s.symbol}
+                      {displaySymbol(s.symbol)}
                     </option>
                   ))}
                 </optgroup>
@@ -444,7 +444,7 @@ export function CandlestickChart({
                 <optgroup label="US Stocks & Index (HIP-3)">
                   {groupedSymbols.EQUITY_PERP.map((s) => (
                     <option key={s.symbol} value={s.symbol}>
-                      {s.symbol}
+                      {displaySymbol(s.symbol)}
                     </option>
                   ))}
                 </optgroup>
@@ -453,7 +453,7 @@ export function CandlestickChart({
                 <optgroup label="Metals & Commodities">
                   {groupedSymbols.GOLD.map((s) => (
                     <option key={s.symbol} value={s.symbol}>
-                      {s.symbol}
+                      {displaySymbol(s.symbol)}
                     </option>
                   ))}
                 </optgroup>
@@ -462,7 +462,7 @@ export function CandlestickChart({
                 <optgroup label="Other">
                   {groupedSymbols.OTHER.map((s) => (
                     <option key={s.symbol} value={s.symbol}>
-                      {s.symbol}
+                      {displaySymbol(s.symbol)}
                     </option>
                   ))}
                 </optgroup>
@@ -540,7 +540,7 @@ export function CandlestickChart({
                     : "bg-slate-800/80 text-slate-300 hover:bg-slate-700"
                 }`}
               >
-                {sym}
+                {displaySymbol(sym)}
               </button>
             ))}
           </div>
@@ -592,7 +592,7 @@ export function CandlestickChart({
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-slate-800/80 text-xs font-mono">
           <div className="flex flex-wrap items-center gap-3">
             <span className="font-semibold text-white">
-              {symbol} · {interval.toUpperCase()}
+              {displaySymbol(symbol)} · {interval.toUpperCase()}
             </span>
             {activeCandle && (
               <>
@@ -639,7 +639,7 @@ export function CandlestickChart({
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
         <div className="flex items-center justify-between mb-3">
           <h3 className="text-sm font-semibold text-white">
-            Position History for <span className="font-mono text-blue-400">{symbol}</span> ({data?.positions.length ?? 0})
+            Position History for <span className="font-mono text-blue-400">{displaySymbol(symbol)}</span> ({data?.positions.length ?? 0})
           </h3>
           <span className="text-xs text-slate-400">
             Open positions show live Entry / SL / TP lines; closed trades show markers on the candles.
@@ -647,7 +647,7 @@ export function CandlestickChart({
         </div>
         {!data || data.positions.length === 0 ? (
           <p className="text-xs text-slate-500">
-            No open or historical trades recorded for {symbol} yet.
+            No open or historical trades recorded for {displaySymbol(symbol)} yet.
           </p>
         ) : (
           <div className="overflow-x-auto">

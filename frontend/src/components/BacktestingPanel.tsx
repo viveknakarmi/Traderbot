@@ -14,6 +14,7 @@ import {
   ToggleRight,
   X,
 } from "lucide-react";
+import { displaySymbol } from "@/lib/api";
 
 export interface BacktestSymbolOption {
   symbol: string;
@@ -383,7 +384,7 @@ export function BacktestingPanel({
                 <optgroup label="Crypto Perpetuals">
                   {groupedSymbols.CRYPTO.map((s) => (
                     <option key={s.symbol} value={s.symbol}>
-                      {s.symbol}
+                      {displaySymbol(s.symbol)}
                     </option>
                   ))}
                 </optgroup>
@@ -392,7 +393,7 @@ export function BacktestingPanel({
                 <optgroup label="US Stocks & Index (HIP-3)">
                   {groupedSymbols.EQUITY_PERP.map((s) => (
                     <option key={s.symbol} value={s.symbol}>
-                      {s.symbol}
+                      {displaySymbol(s.symbol)}
                     </option>
                   ))}
                 </optgroup>
@@ -401,7 +402,7 @@ export function BacktestingPanel({
                 <optgroup label="Metals & Commodities">
                   {groupedSymbols.GOLD.map((s) => (
                     <option key={s.symbol} value={s.symbol}>
-                      {s.symbol}
+                      {displaySymbol(s.symbol)}
                     </option>
                   ))}
                 </optgroup>
@@ -473,7 +474,7 @@ export function BacktestingPanel({
                   : "bg-slate-800/80 text-slate-300 hover:bg-slate-700"
               }`}
             >
-              {sym}
+              {displaySymbol(sym)}
             </button>
           ))}
         </div>
@@ -649,7 +650,7 @@ export function BacktestingPanel({
                   className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2"
                 >
                   <span className="text-slate-200">
-                    <strong className="text-white">{b.symbol}</strong> · {b.strategy_name} ({b.interval})
+                    <strong className="text-white">{displaySymbol(b.symbol)}</strong> · {b.strategy_name} ({b.interval})
                   </span>
                   <div className="flex items-center gap-3">
                     <span className={ret >= 0 ? "text-emerald-400" : "text-rose-400"}>

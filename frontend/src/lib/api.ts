@@ -1,5 +1,12 @@
 export type * from "./api-types.generated";
 
+/** Strip Hyperliquid HIP-3 builder DEX prefix for clean UI display (e.g. "xyz:NVDA" -> "NVDA"). */
+export function displaySymbol(symbol: string | null | undefined): string {
+  if (!symbol) return "";
+  const idx = symbol.indexOf(":");
+  return idx >= 0 ? symbol.slice(idx + 1) : symbol;
+}
+
 // Use same-origin /api proxy by default so Cloudflare Quick Tunnels & LAN access work with zero CORS issues.
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
 
