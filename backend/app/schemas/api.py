@@ -25,7 +25,13 @@ class RunPipelineRequest(BaseModel):
 
 class BacktestRequest(BaseModel):
     symbol: str = "BTC"
-    strategy_name: Literal["trend_following", "mean_reversion", "momentum_breakout"] = "trend_following"
+    strategy_name: Literal[
+        "trend_following",
+        "mean_reversion",
+        "momentum_breakout",
+        "trend_pullback",
+        "volatility_squeeze",
+    ] = "trend_following"
     interval: str = "1h"
     initial_equity: float = Field(default=10000.0, gt=0)
     params: Optional[dict[str, Any]] = None

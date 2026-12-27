@@ -18,7 +18,7 @@ from app.models.domain import Instrument, StrategyConfig, TradeProposal
 from app.risk.engine import DeterministicRiskEngine, get_correlation_group
 from app.services.market_data import MarketDataService
 from app.services.paper_trading import PaperTradingEngine
-from app.strategies.engine import DEFAULT_STRATEGY_PARAMS, QuantitativeStrategyEngine
+from app.strategies.engine import DEFAULT_STRATEGY_ENABLED, DEFAULT_STRATEGY_PARAMS, QuantitativeStrategyEngine
 
 logger = get_logger(__name__)
 
@@ -43,12 +43,27 @@ class MultiAgentTradingPipeline:
 
     def _get_enabled_strategies(self) -> dict[str, dict[str, Any]]:
         rows = list(self.db.execute(select(StrategyConfig)).scalars().all())
-        if not rows:
-            for name, params in DEFAULT_STRATEGY_PARAMS.items():
-                self.db.add(StrategyConfig(strategy_name=name, enabled=True, parameters_json=params, updated_by="system"))
+        existing_names = {r.strategy_name for r in rows}
+        added = False
+        for name, params in DEFAULT_STRATEGY_PARAMS.items():
+            if name not in existing_names:
+                self.db.add(
+                    StrategyConfig(
+                        strategy_name=name,
+                        enabled=DEFAULT_STRATEGY_ENABLED.get(name, False),
+                        parameters_json=params,
+                        updated_by="system",
+                    )
+                )
+                added = True
+        if added:
             self.db.commit()
-            return dict(DEFAULT_STRATEGY_PARAMS)
-        return {r.strategy_name: (r.parameters_json or DEFAULT_STRATEGY_PARAMS.get(r.strategy_name, {})) for r in rows if r.enabled}
+            rows = list(self.db.execute(select(StrategyConfig)).scalars().all())
+        return {
+            r.strategy_name: (r.parameters_json or DEFAULT_STRATEGY_PARAMS.get(r.strategy_name, {}))
+            for r in rows
+            if r.enabled
+        }
 
     # ------------------------------------------------------------------
     # AGENTS 2, 3, 4: HUNTER (Crypto), ORACLE (Equities), MINER (Gold)

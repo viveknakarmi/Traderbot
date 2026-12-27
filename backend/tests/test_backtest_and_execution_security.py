@@ -148,3 +148,25 @@ def test_aes_256_gcm_byok_encryption_and_gemini_ranking():
     assert ranked[1] == "gemini-3.8-flash"
     assert ranked[2] == "gemini-3.5-flash-lite"
     assert ranked[-1] == "gemini-3-flash-preview"
+
+
+def test_new_research_strategies_backtest_and_default_disabled():
+    from app.strategies.engine import DEFAULT_STRATEGY_ENABLED, DEFAULT_STRATEGY_PARAMS
+
+    assert "trend_pullback" in DEFAULT_STRATEGY_PARAMS
+    assert "volatility_squeeze" in DEFAULT_STRATEGY_PARAMS
+    assert DEFAULT_STRATEGY_ENABLED["trend_pullback"] is False
+    assert DEFAULT_STRATEGY_ENABLED["volatility_squeeze"] is False
+
+    candles = _generate_synthetic_candles(240)
+    bt = HistoricalBacktester(Settings(secret_key="test-secret-key-for-unit-tests-only"))
+    for strat in ("trend_pullback", "volatility_squeeze"):
+        res = bt.run_backtest(
+            symbol="BTC",
+            strategy_name=strat,
+            candles=candles,
+            initial_equity=10000.0,
+        )
+        assert res["strategy_name"] == strat
+        assert "train_metrics" in res and "validation_metrics" in res and "out_of_sample_test_metrics" in res
+        assert res["out_of_sample_test_metrics"]["final_equity"] > 0

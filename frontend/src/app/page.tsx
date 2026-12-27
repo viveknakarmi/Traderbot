@@ -28,6 +28,7 @@ import {
   YAxis,
 } from "recharts";
 import { apiRequest } from "@/lib/api";
+import { BacktestingPanel } from "@/components/BacktestingPanel";
 import { CandlestickChart } from "@/components/CandlestickChart";
 
 type TabId =
@@ -194,6 +195,7 @@ export default function TradingTerminalPage() {
   const [btStrategy, setBtStrategy] = useState("trend_following");
   const [btInterval, setBtInterval] = useState("1h");
   const [btResult, setBtResult] = useState<any>(null);
+  const [btRunning, setBtRunning] = useState(false);
 
   // Audit filter
   const [auditActor, setAuditActor] = useState("");
@@ -435,15 +437,19 @@ export default function TradingTerminalPage() {
     }
   };
 
-  const handleRunBacktest = async () => {
+  const handleRunBacktest = async (override?: { symbol?: string; strategy?: string; interval?: string }) => {
     if (!token) return;
-    setBanner(`Running out-of-sample backtest: ${btStrategy} on ${btSymbol} (${btInterval})...`);
+    const sym = override?.symbol ?? btSymbol;
+    const strat = override?.strategy ?? btStrategy;
+    const iv = override?.interval ?? btInterval;
+    setBtRunning(true);
+    setBanner(`Running out-of-sample backtest: ${strat} on ${sym} (${iv})...`);
     setErrorMsg(null);
     try {
       const res = await apiRequest<any>("/api/backtests/run", {
         method: "POST",
         token,
-        body: { symbol: btSymbol, strategy_name: btStrategy, interval: btInterval, initial_equity: 10000 },
+        body: { symbol: sym, strategy_name: strat, interval: iv, initial_equity: 10000 },
       });
       setBtResult(res);
       setBanner(`Backtest completed (${res.run_uid}). Out-of-sample return: ${res.out_of_sample_test_metrics.return_pct}%`);
@@ -451,6 +457,8 @@ export default function TradingTerminalPage() {
     } catch (err: any) {
       setErrorMsg(err.message);
       setBanner(null);
+    } finally {
+      setBtRunning(false);
     }
   };
 
@@ -1466,88 +1474,24 @@ export default function TradingTerminalPage() {
 
         {/* TAB 6: BACKTESTING */}
         {tab === "backtesting" && (
-          <div className="space-y-6">
-            <div className="rounded-xl border border-slate-800 bg-[#101722] p-5 flex flex-wrap items-end gap-4">
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Symbol</label>
-                <input
-                  value={btSymbol}
-                  onChange={(e) => setBtSymbol(e.target.value.toUpperCase())}
-                  className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-white w-28 mono"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Strategy</label>
-                <select
-                  value={btStrategy}
-                  onChange={(e) => setBtStrategy(e.target.value)}
-                  className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-white"
-                >
-                  <option value="trend_following">Trend Following</option>
-                  <option value="mean_reversion">Mean Reversion</option>
-                  <option value="momentum_breakout">Momentum Breakout</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Interval</label>
-                <select
-                  value={btInterval}
-                  onChange={(e) => setBtInterval(e.target.value)}
-                  className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-white"
-                >
-                  <option value="15m">15m</option>
-                  <option value="1h">1h</option>
-                  <option value="4h">4h</option>
-                </select>
-              </div>
-              <button
-                onClick={handleRunBacktest}
-                className="px-4 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-sm font-medium text-white"
-              >
-                Run Chronological OOS Backtest
-              </button>
-            </div>
-
-            {btResult && (
-              <div className="rounded-xl border border-slate-800 bg-[#101722] p-5 space-y-4">
-                <div className="text-xs text-slate-400">{btResult.methodology_note}</div>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  {[
-                    ["Train (50%)", btResult.train_metrics],
-                    ["Validation (25%)", btResult.validation_metrics],
-                    ["Out-of-Sample Test (25%)", btResult.out_of_sample_test_metrics],
-                  ].map(([title, m]: any) => (
-                    <div key={title} className="rounded-lg bg-slate-950/70 border border-slate-800 p-4 space-y-1 text-xs mono">
-                      <div className="font-bold text-sky-400 mb-2">{title}</div>
-                      <div>Return: {fmtPct(m.return_pct)} ({fmtUsd(m.net_profit_usd)})</div>
-                      <div>Max DD: {m.max_drawdown_pct}% | Sharpe: {m.sharpe_ratio} | Sortino: {m.sortino_ratio}</div>
-                      <div>Trades: {m.num_trades} | Win Rate: {m.win_rate_pct}% | PF: {m.profit_factor}</div>
-                      <div>Expectancy: {fmtUsd(m.expectancy_usd)} | Time in Mkt: {m.time_in_market_pct}%</div>
-                      <div>Fees: {fmtUsd(m.total_fees_usd)} | Funding: {fmtUsd(m.total_funding_usd)}</div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="rounded-xl border border-slate-800 bg-[#101722] p-5">
-              <h3 className="text-sm font-semibold text-white mb-3">Saved Backtest Runs</h3>
-              <div className="space-y-2 text-xs mono">
-                {backtests.length === 0 ? (
-                  <p className="text-slate-500">No backtests run yet.</p>
-                ) : (
-                  backtests.map((b) => (
-                    <div key={b.run_uid} className="flex justify-between border-b border-slate-800 pb-2">
-                      <span>{b.symbol} · {b.strategy_name} ({b.interval})</span>
-                      <span>
-                        OOS Return: {fmtPct(b.test_metrics?.return_pct)} | DD: {b.test_metrics?.max_drawdown_pct}% | Trades: {b.test_metrics?.num_trades}
-                      </span>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          </div>
+          <BacktestingPanel
+            symbol={btSymbol}
+            onSymbolChange={setBtSymbol}
+            strategy={btStrategy}
+            onStrategyChange={setBtStrategy}
+            interval={btInterval}
+            onIntervalChange={setBtInterval}
+            onRunBacktest={handleRunBacktest}
+            running={btRunning}
+            result={btResult}
+            savedRuns={backtests}
+            availableSymbols={marketWatch.map((m) => ({
+              symbol: String(m.symbol),
+              asset_class: String(m.asset_class || "CRYPTO"),
+            }))}
+            strategiesStatus={settingsData?.strategies || []}
+            onToggleStrategy={handleToggleStrategy}
+          />
         )}
 
         {/* TAB 7: AUDIT LOG */}

@@ -78,7 +78,7 @@ from app.schemas.api import (
 from app.services.autopilot import autopilot_worker
 from app.services.market_data import MarketDataService, SUPPORTED_INTERVALS, classify_asset
 from app.services.paper_trading import PaperTradingEngine
-from app.strategies.engine import DEFAULT_STRATEGY_PARAMS, candles_to_df, compute_rsi
+from app.strategies.engine import DEFAULT_STRATEGY_ENABLED, DEFAULT_STRATEGY_PARAMS, candles_to_df, compute_rsi
 
 router = APIRouter(prefix="/api")
 
@@ -1181,9 +1181,20 @@ def get_system_settings(
     paper = PaperTradingEngine(db, settings)
     ctrl, _ = paper.ensure_initialized()
     strategies = db.execute(select(StrategyConfig).order_by(StrategyConfig.strategy_name.asc())).scalars().all()
-    if not strategies:
-        for name, params in DEFAULT_STRATEGY_PARAMS.items():
-            db.add(StrategyConfig(strategy_name=name, enabled=True, parameters_json=params, updated_by="system"))
+    existing_names = {s.strategy_name for s in strategies}
+    seeded = False
+    for name, params in DEFAULT_STRATEGY_PARAMS.items():
+        if name not in existing_names:
+            db.add(
+                StrategyConfig(
+                    strategy_name=name,
+                    enabled=DEFAULT_STRATEGY_ENABLED.get(name, False),
+                    parameters_json=params,
+                    updated_by="system",
+                )
+            )
+            seeded = True
+    if seeded:
         db.commit()
         strategies = db.execute(select(StrategyConfig).order_by(StrategyConfig.strategy_name.asc())).scalars().all()
 

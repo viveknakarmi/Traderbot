@@ -183,6 +183,10 @@ class HistoricalBacktester:
                     sig = self.strategy_engine.evaluate_mean_reversion(symbol, hist_slice, params)
                 elif strategy_name == "momentum_breakout":
                     sig = self.strategy_engine.evaluate_momentum_breakout(symbol, hist_slice, params)
+                elif strategy_name == "trend_pullback":
+                    sig = self.strategy_engine.evaluate_trend_pullback(symbol, hist_slice, params)
+                elif strategy_name == "volatility_squeeze":
+                    sig = self.strategy_engine.evaluate_volatility_squeeze(symbol, hist_slice, params)
 
                 if sig is not None:
                     # Execute on NEXT bar open (i+1) to prevent look-ahead bias

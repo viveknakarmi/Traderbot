@@ -59,6 +59,39 @@ DEFAULT_STRATEGY_PARAMS: dict[str, dict[str, Any]] = {
         "atr_stop_mult": 2.0,
         "atr_tp_mult": 3.5,
     },
+    "trend_pullback": {
+        "fast_ema": 20,
+        "slow_ema": 50,
+        "rsi_period": 14,
+        "atr_period": 14,
+        "min_trend_gap_pct": 0.003,
+        "pullback_atr_tolerance": 0.6,
+        "atr_stop_mult": 1.5,
+        "atr_tp_mult": 3.0,
+    },
+    "volatility_squeeze": {
+        "bb_window": 20,
+        "bb_std": 2.0,
+        "kc_atr_mult": 1.5,
+        "atr_period": 14,
+        "squeeze_lookback": 6,
+        "min_squeeze_bars": 3,
+        "volume_window": 20,
+        "min_volume_ratio": 1.2,
+        "atr_stop_mult": 1.6,
+        "atr_tp_mult": 3.5,
+    },
+}
+
+# New research strategies default to False so the owner can backtest them first
+# and explicitly enable them in Settings -> Strategies when ready.
+DEFAULT_STRATEGY_ENABLED: dict[str, bool] = {
+    "trend_following": True,
+    "mean_reversion": True,
+    "momentum_breakout": True,
+    "funding_market_structure": True,
+    "trend_pullback": False,
+    "volatility_squeeze": False,
 }
 
 
@@ -463,5 +496,217 @@ class QuantitativeStrategyEngine:
             sig = self.evaluate_funding_market_structure(symbol, df, snapshot, active_map["funding_market_structure"])
             if sig:
                 signals.append(sig)
+        if "trend_pullback" in active_map:
+            sig = self.evaluate_trend_pullback(symbol, df, active_map["trend_pullback"])
+            if sig:
+                signals.append(sig)
+        if "volatility_squeeze" in active_map:
+            sig = self.evaluate_volatility_squeeze(symbol, df, active_map["volatility_squeeze"])
+            if sig:
+                signals.append(sig)
 
         return signals
+
+    def evaluate_trend_pullback(
+        self,
+        symbol: str,
+        df: pd.DataFrame,
+        params: Optional[dict[str, Any]] = None,
+    ) -> Optional[StrategySignal]:
+        cfg = {**DEFAULT_STRATEGY_PARAMS["trend_pullback"], **(params or {})}
+        min_bars = max(int(cfg["slow_ema"]), int(cfg["rsi_period"]), int(cfg["atr_period"])) + 5
+        if len(df) < min_bars:
+            return None
+
+        close = df["close"]
+        open_s = df["open"]
+        low_s = df["low"]
+        high_s = df["high"]
+
+        ema_fast = close.ewm(span=int(cfg["fast_ema"]), adjust=False).mean()
+        ema_slow = close.ewm(span=int(cfg["slow_ema"]), adjust=False).mean()
+        rsi = compute_rsi(close, int(cfg["rsi_period"]))
+        atr = compute_atr(df, int(cfg["atr_period"]))
+
+        last_open = _safe_float(open_s.iloc[-1])
+        last_close = _safe_float(close.iloc[-1])
+        last_low = _safe_float(low_s.iloc[-1])
+        last_high = _safe_float(high_s.iloc[-1])
+        last_fast = _safe_float(ema_fast.iloc[-1])
+        last_slow = _safe_float(ema_slow.iloc[-1])
+        prev_slow = _safe_float(ema_slow.iloc[-4])
+        last_rsi = _safe_float(rsi.iloc[-1])
+        last_atr = _safe_float(atr.iloc[-1])
+
+        if (
+            last_open is None
+            or last_close is None
+            or last_low is None
+            or last_high is None
+            or last_fast is None
+            or last_slow is None
+            or prev_slow is None
+            or last_rsi is None
+            or last_atr is None
+            or last_close <= 0
+            or last_slow <= 0
+            or last_atr <= 0
+        ):
+            return None
+
+        trend_gap_pct = (last_fast - last_slow) / last_slow
+        min_gap = float(cfg["min_trend_gap_pct"])
+        tol = last_atr * float(cfg["pullback_atr_tolerance"])
+
+        side: Optional[str] = None
+        if (
+            trend_gap_pct >= min_gap
+            and last_slow > prev_slow
+            and last_low <= last_fast + tol
+            and last_close >= last_fast
+            and last_close > last_open
+            and 38.0 <= last_rsi <= 58.0
+        ):
+            side = "LONG"
+        elif (
+            trend_gap_pct <= -min_gap
+            and last_slow < prev_slow
+            and last_high >= last_fast - tol
+            and last_close <= last_fast
+            and last_close < last_open
+            and 42.0 <= last_rsi <= 62.0
+        ):
+            side = "SHORT"
+
+        if side is None:
+            return None
+
+        stop_dist = last_atr * float(cfg["atr_stop_mult"])
+        tp_dist = last_atr * float(cfg["atr_tp_mult"])
+        stop_loss = last_close - stop_dist if side == "LONG" else last_close + stop_dist
+        take_profit = last_close + tp_dist if side == "LONG" else last_close - tp_dist
+        if stop_loss <= 0 or take_profit <= 0:
+            return None
+
+        rr = tp_dist / stop_dist
+        strength = min(0.85, max(0.40, 0.48 + abs(trend_gap_pct) * 12.0))
+        return StrategySignal(
+            strategy_name="trend_pullback",
+            symbol=symbol,
+            side=side,
+            entry_price=round(last_close, 6),
+            stop_loss=round(stop_loss, 6),
+            take_profit=round(take_profit, 6),
+            proposed_rr=round(rr, 3),
+            signal_strength=round(strength, 4),
+            thesis=(
+                f"Trend pullback {side} on {symbol}: price pulled back to EMA{int(cfg['fast_ema'])} "
+                f"within established EMA{int(cfg['slow_ema'])} trend (gap {trend_gap_pct*100:.2f}%, RSI {last_rsi:.1f})."
+            ),
+            indicators={
+                "ema_fast": round(last_fast, 6),
+                "ema_slow": round(last_slow, 6),
+                "trend_gap_pct": round(trend_gap_pct, 6),
+                "rsi": round(last_rsi, 2),
+                "atr": round(last_atr, 6),
+            },
+        )
+
+    def evaluate_volatility_squeeze(
+        self,
+        symbol: str,
+        df: pd.DataFrame,
+        params: Optional[dict[str, Any]] = None,
+    ) -> Optional[StrategySignal]:
+        cfg = {**DEFAULT_STRATEGY_PARAMS["volatility_squeeze"], **(params or {})}
+        bb_win = int(cfg["bb_window"])
+        vol_win = int(cfg["volume_window"])
+        lookback = int(cfg["squeeze_lookback"])
+        min_bars = max(bb_win, vol_win, int(cfg["atr_period"])) + lookback + 5
+        if len(df) < min_bars:
+            return None
+
+        close = df["close"]
+        volume = df["volume"]
+        ma = close.rolling(window=bb_win).mean()
+        std = close.rolling(window=bb_win).std()
+        atr = compute_atr(df, int(cfg["atr_period"]))
+
+        bb_std = float(cfg["bb_std"])
+        kc_mult = float(cfg["kc_atr_mult"])
+        bb_upper = ma + bb_std * std
+        bb_lower = ma - bb_std * std
+        kc_upper = ma + kc_mult * atr
+        kc_lower = ma - kc_mult * atr
+
+        squeezed = (bb_upper < kc_upper) & (bb_lower > kc_lower)
+        recent_squeeze_bars = int(squeezed.iloc[-lookback - 1 : -1].sum())
+        if recent_squeeze_bars < int(cfg["min_squeeze_bars"]):
+            return None
+
+        last_close = _safe_float(close.iloc[-1])
+        last_bb_upper = _safe_float(bb_upper.iloc[-1])
+        last_bb_lower = _safe_float(bb_lower.iloc[-1])
+        last_ma = _safe_float(ma.iloc[-1])
+        last_atr = _safe_float(atr.iloc[-1])
+        last_vol = _safe_float(volume.iloc[-1])
+        avg_vol = _safe_float(volume.iloc[-vol_win - 1 : -1].mean())
+
+        if (
+            last_close is None
+            or last_bb_upper is None
+            or last_bb_lower is None
+            or last_ma is None
+            or last_atr is None
+            or last_vol is None
+            or avg_vol is None
+            or last_close <= 0
+            or last_atr <= 0
+            or avg_vol <= 0
+        ):
+            return None
+
+        vol_ratio = last_vol / avg_vol
+        if vol_ratio < float(cfg["min_volume_ratio"]):
+            return None
+
+        side: Optional[str] = None
+        if last_close > last_bb_upper:
+            side = "LONG"
+        elif last_close < last_bb_lower:
+            side = "SHORT"
+
+        if side is None:
+            return None
+
+        stop_dist = last_atr * float(cfg["atr_stop_mult"])
+        tp_dist = last_atr * float(cfg["atr_tp_mult"])
+        stop_loss = last_close - stop_dist if side == "LONG" else last_close + stop_dist
+        take_profit = last_close + tp_dist if side == "LONG" else last_close - tp_dist
+        if stop_loss <= 0 or take_profit <= 0:
+            return None
+
+        rr = tp_dist / stop_dist
+        strength = min(0.85, max(0.42, 0.46 + min(0.25, (vol_ratio - 1.0) * 0.15) + 0.02 * recent_squeeze_bars))
+        return StrategySignal(
+            strategy_name="volatility_squeeze",
+            symbol=symbol,
+            side=side,
+            entry_price=round(last_close, 6),
+            stop_loss=round(stop_loss, 6),
+            take_profit=round(take_profit, 6),
+            proposed_rr=round(rr, 3),
+            signal_strength=round(strength, 4),
+            thesis=(
+                f"Volatility squeeze breakout {side} on {symbol}: {recent_squeeze_bars}/{lookback} compressed bars "
+                f"followed by BB breakout with {vol_ratio:.2f}x volume."
+            ),
+            indicators={
+                "squeeze_bars": recent_squeeze_bars,
+                "vol_ratio": round(vol_ratio, 3),
+                "bb_upper": round(last_bb_upper, 6),
+                "bb_lower": round(last_bb_lower, 6),
+                "bb_mid": round(last_ma, 6),
+                "atr": round(last_atr, 6),
+            },
+        )

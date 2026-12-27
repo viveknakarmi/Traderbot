@@ -11,7 +11,7 @@ export interface BacktestRequest {
   initial_equity?: number;
   interval?: string;
   params?: Record<string, unknown> | null;
-  strategy_name?: "trend_following" | "mean_reversion" | "momentum_breakout";
+  strategy_name?: "trend_following" | "mean_reversion" | "momentum_breakout" | "trend_pullback" | "volatility_squeeze";
   symbol?: string;
 }
 
