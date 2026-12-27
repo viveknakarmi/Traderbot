@@ -7,11 +7,13 @@ from typing import Any, Optional
 
 import httpx
 from sqlalchemy import delete, desc, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.logging import get_logger
-from app.models.domain import AuditEvent, Candle, Instrument, MarketSnapshot, PositionRecord
+from app.db.session import commit_with_metrics
+from app.models.domain import AuditEvent, Candle, FundingObservation, Instrument, MarketSnapshot, PositionRecord
 
 logger = get_logger(__name__)
 
@@ -246,6 +248,48 @@ class HyperliquidMarketDataClient:
         validated.sort(key=lambda x: x["open_time"])
         return validated
 
+    def fetch_funding_history(
+        self,
+        symbol: str,
+        start_time_ms: int,
+        end_time_ms: Optional[int] = None,
+    ) -> list[dict]:
+        """Fetch hourly historical funding observations from Hyperliquid /info fundingHistory."""
+        payload: dict[str, Any] = {
+            "type": "fundingHistory",
+            "coin": symbol,
+            "startTime": int(start_time_ms),
+        }
+        if end_time_ms is not None:
+            payload["endTime"] = int(end_time_ms)
+        raw = self._post_info(payload)
+        rows: list[dict] = []
+        if not isinstance(raw, list):
+            return rows
+        seen_ts: set[int] = set()
+        for item in raw:
+            try:
+                ts_ms = int(item["time"])
+                if ts_ms in seen_ts:
+                    continue
+                rate = _to_float_or_none(item.get("fundingRate"))
+                if rate is None:
+                    continue
+                prem = _to_float_or_none(item.get("premium"))
+                seen_ts.add(ts_ms)
+                rows.append(
+                    {
+                        "time_ms": ts_ms,
+                        "observed_at": datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc),
+                        "funding_rate": rate,
+                        "premium": prem,
+                    }
+                )
+            except (KeyError, TypeError, ValueError):
+                continue
+        rows.sort(key=lambda x: x["time_ms"])
+        return rows
+
     def fetch_account_state(self, account_address: str) -> dict:
         if not account_address:
             return {"configured": False}
@@ -290,6 +334,9 @@ class MarketDataService:
         )
         tracked_classes = ("CRYPTO", "EQUITY_PERP", "GOLD")
 
+        # Phase 1: Fetch all Hyperliquid L2 books into Python memory BEFORE opening any DB writes
+        # (prevents holding a SQLite write transaction open across slow network I/O).
+        prepared_items: list[dict[str, Any]] = []
         for dex_name, universe, ctxs in dex_batches:
             total_instruments += len(universe)
             for idx, meta in enumerate(universe):
@@ -303,38 +350,12 @@ class MarketDataService:
                 elif asset_class == "GOLD":
                     gold_symbols.append(symbol)
 
-                sz_decimals = int(meta.get("szDecimals", 4))
-                max_lev = float(meta.get("maxLeverage", 1.0))
-
-                inst = self.db.execute(select(Instrument).where(Instrument.symbol == symbol)).scalar_one_or_none()
-                if inst is None:
-                    inst = Instrument(
-                        symbol=symbol,
-                        asset_class=asset_class,
-                        sz_decimals=sz_decimals,
-                        max_leverage=max_lev,
-                        min_order_size=10.0 ** (-sz_decimals),
-                        is_active=True,
-                        universe_index=idx,
-                        metadata_json={**meta, "dex": dex_name},
-                        last_seen_at=now,
-                    )
-                    self.db.add(inst)
-                else:
-                    inst.asset_class = asset_class
-                    inst.sz_decimals = sz_decimals
-                    inst.max_leverage = max_lev
-                    inst.is_active = True
-                    inst.universe_index = idx
-                    inst.metadata_json = {**meta, "dex": dex_name}
-                    inst.last_seen_at = now
-
-                # Priority 4: Persist snapshots ONLY for tracked/needed instruments (reduces writes ~91%)
                 should_snapshot = (
                     asset_class in tracked_classes
                     or symbol in l2_targets
                     or symbol in open_position_symbols
                 )
+                snap_payload: Optional[dict[str, Any]] = None
                 if idx < len(ctxs) and should_snapshot:
                     ctx = ctxs[idx]
                     mid = _to_float_or_none(ctx.get("midPx")) or _to_float_or_none(ctx.get("markPx"))
@@ -349,25 +370,85 @@ class MarketDataService:
                                 spread_bps = l2["spread_bps"]
                             except Exception as exc:
                                 logger.warning("l2_fetch_failed", symbol=symbol, error=str(exc))
+                        snap_payload = {
+                            "mid_price": mid,
+                            "bid_price": bid,
+                            "ask_price": ask,
+                            "mark_price": _to_float_or_none(ctx.get("markPx")),
+                            "oracle_price": _to_float_or_none(ctx.get("oraclePx")),
+                            "funding_rate": _to_float_or_none(ctx.get("funding")),
+                            "open_interest": _to_float_or_none(ctx.get("openInterest")),
+                            "volume_24h": _to_float_or_none(ctx.get("dayNtlVlm")),
+                            "orderbook_imbalance": imbalance,
+                            "spread_bps": spread_bps,
+                            "source": "hyperliquid" if dex_name == "primary" else f"hyperliquid:{dex_name}",
+                        }
 
-                        snap = MarketSnapshot(
-                            symbol=symbol,
-                            mid_price=mid,
-                            bid_price=bid,
-                            ask_price=ask,
-                            mark_price=_to_float_or_none(ctx.get("markPx")),
-                            oracle_price=_to_float_or_none(ctx.get("oraclePx")),
-                            funding_rate=_to_float_or_none(ctx.get("funding")),
-                            open_interest=_to_float_or_none(ctx.get("openInterest")),
-                            volume_24h=_to_float_or_none(ctx.get("dayNtlVlm")),
-                            orderbook_imbalance=imbalance,
-                            spread_bps=spread_bps,
-                            is_stale=False,
-                            source="hyperliquid" if dex_name == "primary" else f"hyperliquid:{dex_name}",
-                            observed_at=now,
-                        )
-                        self.db.add(snap)
-                        snapshots_saved += 1
+                prepared_items.append(
+                    {
+                        "dex_name": dex_name,
+                        "idx": idx,
+                        "meta": meta,
+                        "symbol": symbol,
+                        "asset_class": asset_class,
+                        "sz_decimals": int(meta.get("szDecimals", 4)),
+                        "max_lev": float(meta.get("maxLeverage", 1.0)),
+                        "snap_payload": snap_payload,
+                    }
+                )
+
+        # Phase 2: Short DB write burst using pre-fetched in-memory payloads
+        existing_instruments = {
+            inst.symbol: inst
+            for inst in self.db.execute(select(Instrument)).scalars().all()
+        }
+        for item in prepared_items:
+            symbol = item["symbol"]
+            inst = existing_instruments.get(symbol)
+            if inst is None:
+                inst = Instrument(
+                    symbol=symbol,
+                    asset_class=item["asset_class"],
+                    sz_decimals=item["sz_decimals"],
+                    max_leverage=item["max_lev"],
+                    min_order_size=10.0 ** (-item["sz_decimals"]),
+                    is_active=True,
+                    universe_index=item["idx"],
+                    metadata_json={**item["meta"], "dex": item["dex_name"]},
+                    last_seen_at=now,
+                )
+                self.db.add(inst)
+                existing_instruments[symbol] = inst
+            else:
+                inst.asset_class = item["asset_class"]
+                inst.sz_decimals = item["sz_decimals"]
+                inst.max_leverage = item["max_lev"]
+                inst.is_active = True
+                inst.universe_index = item["idx"]
+                inst.metadata_json = {**item["meta"], "dex": item["dex_name"]}
+                inst.last_seen_at = now
+
+            sp = item["snap_payload"]
+            if sp is not None:
+                self.db.add(
+                    MarketSnapshot(
+                        symbol=symbol,
+                        mid_price=sp["mid_price"],
+                        bid_price=sp["bid_price"],
+                        ask_price=sp["ask_price"],
+                        mark_price=sp["mark_price"],
+                        oracle_price=sp["oracle_price"],
+                        funding_rate=sp["funding_rate"],
+                        open_interest=sp["open_interest"],
+                        volume_24h=sp["volume_24h"],
+                        orderbook_imbalance=sp["orderbook_imbalance"],
+                        spread_bps=sp["spread_bps"],
+                        is_stale=False,
+                        source=sp["source"],
+                        observed_at=now,
+                    )
+                )
+                snapshots_saved += 1
 
         self.db.add(
             AuditEvent(
@@ -382,7 +463,7 @@ class MarketDataService:
                 },
             )
         )
-        self.db.commit()
+        commit_with_metrics(self.db)
         return {
             "total_instruments": total_instruments,
             "snapshots_saved": snapshots_saved,
@@ -392,10 +473,17 @@ class MarketDataService:
             "synced_at": now.isoformat(),
         }
 
-    def sync_candles(self, symbol: str, interval: str = "1h", lookback_bars: int = 200) -> dict:
-        """Fetch and persist candles with duplicate protection and gap detection."""
+    def sync_candles(
+        self,
+        symbol: str,
+        interval: str = "1h",
+        lookback_bars: int = 200,
+        source: str = "hyperliquid:live_sync",
+    ) -> dict:
+        """Fetch and persist missing candles only (never overwrites existing rows)."""
         bars = self.client.fetch_candles(symbol=symbol, interval=interval, lookback_bars=lookback_bars)
         inserted = 0
+        skipped_existing = 0
         for bar in bars:
             exists = self.db.execute(
                 select(Candle.id).where(
@@ -405,6 +493,7 @@ class MarketDataService:
                 )
             ).scalar_one_or_none()
             if exists is not None:
+                skipped_existing += 1
                 continue
             self.db.add(
                 Candle(
@@ -418,17 +507,124 @@ class MarketDataService:
                     close=bar["close"],
                     volume=bar["volume"],
                     trade_count=bar["trade_count"],
+                    source=source,
                 )
             )
             inserted += 1
-        self.db.commit()
+        if inserted > 0:
+            try:
+                commit_with_metrics(self.db)
+            except IntegrityError:
+                self.db.rollback()
+                # Defensive retry row-by-row for concurrent insert-missing-only semantics
+                inserted = 0
+                skipped_existing = 0
+                for bar in bars:
+                    exists = self.db.execute(
+                        select(Candle.id).where(
+                            Candle.symbol == symbol,
+                            Candle.interval == interval,
+                            Candle.open_time == bar["open_time"],
+                        )
+                    ).scalar_one_or_none()
+                    if exists is not None:
+                        skipped_existing += 1
+                        continue
+                    try:
+                        self.db.add(
+                            Candle(
+                                symbol=symbol,
+                                interval=interval,
+                                open_time=bar["open_time"],
+                                close_time=bar["close_time"],
+                                open=bar["open"],
+                                high=bar["high"],
+                                low=bar["low"],
+                                close=bar["close"],
+                                volume=bar["volume"],
+                                trade_count=bar["trade_count"],
+                                source=source,
+                            )
+                        )
+                        commit_with_metrics(self.db)
+                        inserted += 1
+                    except IntegrityError:
+                        self.db.rollback()
+                        skipped_existing += 1
         gaps = self.detect_candle_gaps(symbol, interval)
         return {
             "symbol": symbol,
             "interval": interval,
             "fetched": len(bars),
             "inserted": inserted,
+            "skipped_existing": skipped_existing,
             "missing_gaps": len(gaps),
+        }
+
+    def sync_funding_history(
+        self,
+        symbol: str,
+        days: int = 30,
+        source: str = "hyperliquid:funding_backfill",
+        page_sleep_seconds: float = 0.20,
+    ) -> dict:
+        """
+        Paginated, insert-missing-only backfill of hourly funding observations.
+        Never overwrites existing rows.
+        """
+        end_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        cursor_ms = end_ms - (days * 86400 * 1000)
+        all_rows: list[dict] = []
+        pages = 0
+        while cursor_ms < end_ms and pages < 10:
+            batch = self.client.fetch_funding_history(symbol=symbol, start_time_ms=cursor_ms, end_time_ms=end_ms)
+            pages += 1
+            if not batch:
+                break
+            all_rows.extend(batch)
+            last_ms = int(batch[-1]["time_ms"])
+            if len(batch) < 500 or last_ms <= cursor_ms:
+                break
+            cursor_ms = last_ms + 1
+            if page_sleep_seconds > 0:
+                time.sleep(page_sleep_seconds)
+
+        # Deduplicate fetched rows by observed_at
+        dedup: dict[datetime, dict] = {}
+        for row in all_rows:
+            dedup.setdefault(row["observed_at"], row)
+
+        inserted = 0
+        skipped_existing = 0
+        for obs_at, row in sorted(dedup.items(), key=lambda kv: kv[0]):
+            exists = self.db.execute(
+                select(FundingObservation.id).where(
+                    FundingObservation.symbol == symbol,
+                    FundingObservation.observed_at == obs_at,
+                )
+            ).scalar_one_or_none()
+            if exists is not None:
+                skipped_existing += 1
+                continue
+            self.db.add(
+                FundingObservation(
+                    symbol=symbol,
+                    funding_rate=row["funding_rate"],
+                    premium=row["premium"],
+                    source=source,
+                    observed_at=obs_at,
+                )
+            )
+            inserted += 1
+
+        if inserted > 0:
+            commit_with_metrics(self.db)
+        return {
+            "symbol": symbol,
+            "fetched": len(dedup),
+            "inserted": inserted,
+            "skipped_existing": skipped_existing,
+            "pages": pages,
         }
 
     def detect_candle_gaps(self, symbol: str, interval: str) -> list[dict]:

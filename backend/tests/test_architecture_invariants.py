@@ -151,3 +151,29 @@ def test_banker_trade_ticket_contract_enforces_safety_invariants():
     # Must reject non-positive quantity
     with pytest.raises(ValidationError):
         BankerTradeTicket.model_validate({**valid_long, "quantity": 0.0})
+
+
+def test_shadow_modules_isolated_from_execution():
+    """Shadow Mode modules must never import app.execution or call order execution helpers."""
+    shadow_files = [
+        APP_DIR / "agents" / "shadow.py",
+        APP_DIR / "agents" / "boss_v2.py",
+        APP_DIR / "agents" / "judge_v2.py",
+    ]
+    violations: list[str] = []
+    for path in shadow_files:
+        assert path.exists(), f"Missing expected shadow module: {path}"
+        for mod in _extract_imports(path):
+            if mod == "app.execution" or mod.startswith("app.execution."):
+                violations.append(f"{path.name} imports forbidden execution module '{mod}'")
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                name = (
+                    node.func.id
+                    if isinstance(node.func, ast.Name)
+                    else (node.func.attr if isinstance(node.func, ast.Attribute) else "")
+                )
+                if name in ("execute_paper_ticket", "execute_ticket", "close_position"):
+                    violations.append(f"{path.name} calls forbidden execution method '{name}'")
+    assert not violations, "Shadow isolation violations:\n" + "\n".join(violations)

@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import time
 from typing import Any, Optional
+import uuid
 
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
 from app.agents.llm_client import LLMClient, PROMPT_VERSIONS
 from app.agents.scribe import ScribeAgent
+from app.agents.shadow import schedule_shadow_evaluation
 from app.agents.state_machine import ProposalState, transition_proposal_state
 from app.core.config import Settings, get_settings
 from app.core.logging import get_logger
@@ -219,12 +222,18 @@ class MultiAgentTradingPipeline:
                     "interval": interval,
                     "candle_open_time": candle_open_time,
                 }
+                discovery_source = "rule_based"
+                signal_uid = "sig_" + hashlib.sha256(
+                    f"{discovery_source}:{sym}:{sig.strategy_name}:{sig.side}:{interval}:{candle_open_time}".encode("utf-8")
+                ).hexdigest()[:16]
                 proposal = TradeProposal(
                     symbol=sym,
                     asset_class=asset_class,
                     side=sig.side,
                     strategy_name=sig.strategy_name,
                     source_agent=agent_name,
+                    discovery_source=discovery_source,
+                    signal_uid=signal_uid,
                     state=ProposalState.RESEARCHED.value,
                     entry_price=sig.entry_price,
                     stop_loss=sig.stop_loss,
@@ -335,6 +344,8 @@ class MultiAgentTradingPipeline:
         proposal.guard_analysis_json = guard_report
 
         if expected_value_usd <= 0:
+            guard_report["rejected_stage"] = "INTRINSIC_RISK"
+            proposal.guard_analysis_json = guard_report
             return self._reject_proposal(
                 proposal,
                 "GUARD",
@@ -367,6 +378,8 @@ class MultiAgentTradingPipeline:
                 f"({self.settings.max_total_open_risk_pct:.2f}%)."
             )
         if precheck_reasons:
+            guard_report["rejected_stage"] = "PORTFOLIO_CAPACITY"
+            proposal.guard_analysis_json = guard_report
             return self._reject_proposal(proposal, "GUARD", "; ".join(precheck_reasons))
 
         proposal.state = transition_proposal_state(proposal.state, ProposalState.RISK_VALIDATED).value
@@ -897,8 +910,51 @@ class MultiAgentTradingPipeline:
                     }
                 )
 
+        # Freeze pre-execution portfolio snapshot BEFORE any sequential control execution mutates slots
+        cycle_uid = f"cyc_{uuid.uuid4().hex[:12]}"
+        pre_open_positions = self.paper_engine.get_open_positions("PAPER")
+        pre_exec_portfolio_snapshot = {
+            "equity": float(acct.equity),
+            "available_balance": float(acct.available_balance),
+            "open_positions": [
+                {
+                    "symbol": p.symbol,
+                    "side": p.side,
+                    "risk_usd": float(p.risk_usd or 0.0),
+                    "notional_usd": float(p.notional_usd or 0.0),
+                    "correlation_group": get_correlation_group(p.symbol),
+                }
+                for p in pre_open_positions
+            ],
+        }
+        # Capture all non-conflicting proposals BEFORE slot-limit filtering for Shadow BOSS
+        shadow_candidates_raw: list[dict[str, Any]] = []
+
         for prop in active_proposals:
-            if not self._run_guard(prop):
+            guard_ok = self._run_guard(prop)
+            g_report = dict(prop.guard_analysis_json or {})
+            shadow_candidates_raw.append(
+                {
+                    "proposal": {
+                        "proposal_uid": prop.proposal_uid,
+                        "signal_uid": prop.signal_uid,
+                        "symbol": prop.symbol,
+                        "asset_class": prop.asset_class,
+                        "side": prop.side,
+                        "strategy_name": prop.strategy_name,
+                        "entry_price": float(prop.entry_price),
+                        "stop_loss": float(prop.stop_loss),
+                        "take_profit": float(prop.take_profit),
+                        "proposed_rr": float(prop.proposed_rr),
+                        "confidence": float(prop.confidence),
+                        "thesis": prop.thesis,
+                        "evidence_json": dict(prop.evidence_json or {}),
+                    },
+                    "guard_report": g_report,
+                    "control_guard_ok": guard_ok,
+                }
+            )
+            if not guard_ok:
                 results.append({"proposal_uid": prop.proposal_uid, "symbol": prop.symbol, "state": prop.state, "rejected_by": prop.rejected_by, "reason": prop.rejection_reason})
                 continue
             if not self._run_judge(prop):
@@ -934,4 +990,39 @@ class MultiAgentTradingPipeline:
             output_json=summary,
             latency_ms=round((time.monotonic() - t0) * 1000.0, 2),
         )
+
+        # Out-of-band Shadow Mode evaluation (never affects Control return payload, orders, or slots)
+        if self.settings.enable_phase1_shadow_mode and (shadow_candidates_raw or proposals):
+            try:
+                rej_ctrl = [
+                    {
+                        "proposal_uid": p.proposal_uid,
+                        "signal_uid": p.signal_uid,
+                        "rejected_by": p.rejected_by or "GUARD",
+                        "rejection_code": (
+                            (p.guard_analysis_json or {}).get("rejected_stage")
+                            if p.rejected_by == "GUARD"
+                            else p.rejected_by
+                        ),
+                        "symbol": p.symbol,
+                        "asset_class": p.asset_class,
+                        "side": p.side,
+                        "strategy_name": p.strategy_name,
+                        "entry_price": float(p.entry_price),
+                        "stop_loss": float(p.stop_loss),
+                        "take_profit": float(p.take_profit),
+                    }
+                    for p in proposals
+                    if p.state == ProposalState.REJECTED.value
+                ]
+                schedule_shadow_evaluation(
+                    cycle_uid=cycle_uid,
+                    pre_exec_portfolio_snapshot=pre_exec_portfolio_snapshot,
+                    cycle_candidates=shadow_candidates_raw,
+                    rejected_control_proposals=rej_ctrl,
+                    settings=self.settings,
+                )
+            except Exception as exc:
+                logger.warning("shadow_schedule_failed", cycle_uid=cycle_uid, error=str(exc))
+
         return summary

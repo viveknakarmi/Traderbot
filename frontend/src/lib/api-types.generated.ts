@@ -69,6 +69,37 @@ export interface ClosePositionRequest {
   reason?: string;
 }
 
+export interface CounterfactualOutcomeResponse {
+  ambiguous_intrabar: boolean;
+  asset_class: string;
+  entry_price: number;
+  evaluated_from: string;
+  evaluated_to?: string | null;
+  first_barrier_hit?: string | null;
+  horizon_hours: number;
+  hypothetical_r_net?: number | null;
+  id: number;
+  mae_r?: number | null;
+  mfe_r?: number | null;
+  proposal_uid?: string | null;
+  rejection_code?: string | null;
+  resolved_at?: string | null;
+  side: string;
+  signal_uid?: string | null;
+  source_gate: string;
+  status: string;
+  stop_loss: number;
+  strategy_name: string;
+  symbol: string;
+  take_profit: number;
+}
+
+export interface CounterfactualsListResponse {
+  count: number;
+  outcomes: CounterfactualOutcomeResponse[];
+  power_summary: Record<string, unknown>;
+}
+
 export interface ExecutionHealthResponse {
   credentials_configured: boolean;
   healthy: boolean;
@@ -113,6 +144,15 @@ export interface LoginRequest {
   username: string;
 }
 
+export interface MarketIntelligenceResponse {
+  build_ms: number;
+  generated_at: string;
+  regimes: Record<string, unknown>;
+  symbols: Record<string, unknown>;
+  symbols_count: number;
+  us_equity_session: Record<string, unknown>;
+}
+
 export interface MfaCodeRequest {
   code: string;
 }
@@ -134,6 +174,32 @@ export interface RunPipelineRequest {
 export interface SetupPasskeyRequest {
   passkey: string;
   token: string;
+}
+
+export interface ShadowDecisionResponse {
+  breakeven_win_prob?: number | null;
+  component: string;
+  cost_drag?: number | null;
+  cycle_uid: string;
+  evaluated_at: string;
+  fallback_used: boolean;
+  id: number;
+  payload_json: Record<string, unknown>;
+  proposal_uid?: string | null;
+  quota_status: string;
+  ranking_score?: number | null;
+  rejection_code?: string | null;
+  rr_net?: number | null;
+  signal_uid?: string | null;
+  strategy_name?: string | null;
+  symbol?: string | null;
+  verdict: string;
+}
+
+export interface ShadowDecisionsListResponse {
+  count: number;
+  decisions: ShadowDecisionResponse[];
+  quota: Record<string, unknown>;
 }
 
 export interface StrategyUpdateRequest {
@@ -180,6 +246,7 @@ export type ApiPath =
   | "/api/health"
   | "/api/market-data/chart"
   | "/api/market-data/instruments"
+  | "/api/market-data/intelligence"
   | "/api/market-data/sync"
   | "/api/market-data/sync-candles"
   | "/api/market-data/watch"
@@ -196,6 +263,8 @@ export type ApiPath =
   | "/api/settings/gemini-key"
   | "/api/settings/strategies/{strategy_name}"
   | "/api/settings/test-gemini-key"
+  | "/api/shadow/counterfactuals"
+  | "/api/shadow/decisions"
   | "/api/users"
   | "/api/users/invite"
 ;

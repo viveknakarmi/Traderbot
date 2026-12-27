@@ -39,6 +39,28 @@ src.close()
 "
   gzip -c "$TMP_COPY" > "$OUT_FILE"
   rm -f "$TMP_COPY"
+
+  # Verify backup by decompressing to a temporary file and running PRAGMA integrity_check + core row counts
+  VERIFY_DB="/tmp/verify_backup_${TIMESTAMP}.db"
+  trap 'rm -f "$VERIFY_DB"' EXIT
+  echo "Verifying SQLite backup restore & integrity at $VERIFY_DB ..."
+  gzip -dc "$OUT_FILE" > "$VERIFY_DB"
+  "$ROOT_DIR/backend/.venv/bin/python" -c "
+import sqlite3, sys
+conn = sqlite3.connect('$VERIFY_DB')
+cur = conn.cursor()
+check = cur.execute('PRAGMA integrity_check;').fetchall()
+if check != [('ok',)]:
+    print(f'ERROR: PRAGMA integrity_check failed: {check}', file=sys.stderr)
+    sys.exit(1)
+print('PRAGMA integrity_check: ok')
+for tbl in ('trade_proposals', 'orders', 'positions', 'account_states', 'candles', 'market_snapshots'):
+    cnt = cur.execute(f'SELECT COUNT(*) FROM {tbl}').fetchone()[0]
+    print(f'  {tbl}: {cnt} rows')
+conn.close()
+"
+  rm -f "$VERIFY_DB"
+  trap - EXIT
 fi
 
 chmod 600 "$OUT_FILE"

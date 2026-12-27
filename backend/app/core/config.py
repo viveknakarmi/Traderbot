@@ -82,6 +82,18 @@ class Settings(BaseSettings):
     allow_local_ai_fallback: bool = True
     ollama_fallback_model: str = "qwen2.5:3b"
 
+    # Phase 1 Shadow-Mode Rollout Flags & Quota Controls (Control remains frozen by default)
+    enable_phase1_shadow_mode: bool = True
+    enable_v2_judge_context: bool = False
+    enable_v2_boss_allocator: bool = False
+    enable_stream_b_ai_discovery: bool = False
+    llm_daily_total_budget: int = 500
+    llm_control_reserved_calls_per_day: int = 300
+    shadow_max_llm_calls_per_day: int = 150
+    shadow_max_llm_calls_per_cycle: int = 10
+    shadow_timeout_seconds: int = 120
+    wave_max_signal_age_seconds: int = 180
+
     # Optional Per-Agent Model Overrides (format: "provider:model")
     agent_model_boss: str = ""
     agent_model_hunter: str = ""
@@ -146,6 +158,17 @@ class Settings(BaseSettings):
                 "has_signing_key": bool(
                     self.hyperliquid_api_wallet_private_key.get_secret_value()
                 ),
+            },
+            "phase1_shadow": {
+                "enable_phase1_shadow_mode": self.enable_phase1_shadow_mode,
+                "enable_v2_judge_context": self.enable_v2_judge_context,
+                "enable_v2_boss_allocator": self.enable_v2_boss_allocator,
+                "enable_stream_b_ai_discovery": self.enable_stream_b_ai_discovery,
+                "llm_daily_total_budget": self.llm_daily_total_budget,
+                "llm_control_reserved_calls_per_day": self.llm_control_reserved_calls_per_day,
+                "shadow_max_llm_calls_per_day": self.shadow_max_llm_calls_per_day,
+                "shadow_max_llm_calls_per_cycle": self.shadow_max_llm_calls_per_cycle,
+                "wave_max_signal_age_seconds": self.wave_max_signal_age_seconds,
             },
         }
 

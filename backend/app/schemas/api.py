@@ -162,3 +162,69 @@ class ChartDataResponse(BaseModel):
     ticker: ChartTickerSummary
     candles: list[ChartCandlePoint]
     positions: list[ChartPositionOverlay]
+
+
+class MarketIntelligenceResponse(BaseModel):
+    generated_at: str
+    build_ms: float
+    us_equity_session: dict[str, Any]
+    regimes: dict[str, Any]
+    symbols_count: int
+    symbols: dict[str, Any]
+
+
+class ShadowDecisionResponse(BaseModel):
+    id: int
+    cycle_uid: str
+    evaluated_at: str
+    component: str
+    proposal_uid: Optional[str] = None
+    signal_uid: Optional[str] = None
+    symbol: Optional[str] = None
+    strategy_name: Optional[str] = None
+    verdict: str
+    rejection_code: Optional[str] = None
+    quota_status: str
+    fallback_used: bool
+    rr_net: Optional[float] = None
+    cost_drag: Optional[float] = None
+    breakeven_win_prob: Optional[float] = None
+    ranking_score: Optional[float] = None
+    payload_json: dict[str, Any]
+
+
+class ShadowDecisionsListResponse(BaseModel):
+    count: int
+    quota: dict[str, Any]
+    decisions: list[ShadowDecisionResponse]
+
+
+class CounterfactualOutcomeResponse(BaseModel):
+    id: int
+    proposal_uid: Optional[str] = None
+    signal_uid: Optional[str] = None
+    source_gate: str
+    rejection_code: Optional[str] = None
+    symbol: str
+    asset_class: str
+    side: str
+    strategy_name: str
+    entry_price: float
+    stop_loss: float
+    take_profit: float
+    horizon_hours: int
+    evaluated_from: str
+    evaluated_to: Optional[str] = None
+    status: str
+    first_barrier_hit: Optional[str] = None
+    ambiguous_intrabar: bool
+    hypothetical_r_net: Optional[float] = None
+    mfe_r: Optional[float] = None
+    mae_r: Optional[float] = None
+    resolved_at: Optional[str] = None
+
+
+class CounterfactualsListResponse(BaseModel):
+    count: int
+    power_summary: dict[str, Any]
+    outcomes: list[CounterfactualOutcomeResponse]

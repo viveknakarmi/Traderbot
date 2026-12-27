@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.agents.llm_client import list_live_gemini_models, validate_gemini_key_format
 from app.agents.pipeline import MultiAgentTradingPipeline
 from app.agents.scribe import ScribeAgent
+from app.agents.shadow import compute_evaluation_power_summary, list_recent_shadow_decisions, quota_tracker
 from app.backtest.engine import HistoricalBacktester
 from app.core.config import Settings, get_settings
 from app.core.crypto import decrypt_secret, encrypt_secret
@@ -43,6 +44,7 @@ from app.models.domain import (
     AgentRunLog,
     AuditEvent,
     BacktestRun,
+    CounterfactualOutcome,
     EncryptedSecret,
     PositionRecord,
     ReportRecord,
@@ -60,22 +62,28 @@ from app.schemas.api import (
     ChartPositionOverlay,
     ChartTickerSummary,
     ClosePositionRequest,
+    CounterfactualOutcomeResponse,
+    CounterfactualsListResponse,
     GeminiKeyRequest,
     GeminiKeyValidateResponse,
     HealthResponse,
     InviteUserRequest,
     KillSwitchRequest,
     LoginRequest,
+    MarketIntelligenceResponse,
     MfaCodeRequest,
     MfaDisableRequest,
     MfaVerifyRequest,
     RunPipelineRequest,
     SetupPasskeyRequest,
+    ShadowDecisionResponse,
+    ShadowDecisionsListResponse,
     StrategyUpdateRequest,
     SyncCandlesRequest,
     TradingModeRequest,
 )
-from app.services.autopilot import autopilot_worker
+from app.services.autopilot import autopilot_worker, pipeline_run_lock
+from app.services.intelligence import MarketIntelligenceService
 from app.services.market_data import MarketDataService, SUPPORTED_INTERVALS, classify_asset
 from app.services.paper_trading import PaperTradingEngine
 from app.strategies.engine import DEFAULT_STRATEGY_ENABLED, DEFAULT_STRATEGY_PARAMS, candles_to_df, compute_rsi
@@ -725,13 +733,113 @@ def market_watch(
     return {"interval": interval, "items": items}
 
 
+@router.get("/market-data/intelligence", response_model=MarketIntelligenceResponse)
+def get_market_intelligence(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    _owner: dict = Depends(get_current_owner),
+):
+    """Read-only Phase 1 Market Intelligence Digest (regimes, volatility, NYSE session, data quality)."""
+    return MarketIntelligenceService(db, settings).build_digest()
+
+
+@router.get("/shadow/decisions", response_model=ShadowDecisionsListResponse)
+def get_shadow_decisions(
+    limit: int = Query(default=100, ge=1, le=500),
+    db: Session = Depends(get_db),
+    _owner: dict = Depends(get_current_owner),
+):
+    """Read-only Shadow Mode decisions ledger (isolated from control orders & positions)."""
+    rows = list_recent_shadow_decisions(db, limit=limit)
+    return ShadowDecisionsListResponse(
+        count=len(rows),
+        quota=quota_tracker.snapshot(db),
+        decisions=[
+            ShadowDecisionResponse(
+                id=r.id,
+                cycle_uid=r.cycle_uid,
+                evaluated_at=r.evaluated_at.isoformat(),
+                component=r.component,
+                proposal_uid=r.proposal_uid,
+                signal_uid=r.signal_uid,
+                symbol=r.symbol,
+                strategy_name=r.strategy_name,
+                verdict=r.verdict,
+                rejection_code=r.rejection_code,
+                quota_status=r.quota_status,
+                fallback_used=bool(r.fallback_used),
+                rr_net=r.rr_net,
+                cost_drag=r.cost_drag,
+                breakeven_win_prob=r.breakeven_win_prob,
+                ranking_score=r.ranking_score,
+                payload_json=r.payload_json or {},
+            )
+            for r in rows
+        ],
+    )
+
+
+@router.get("/shadow/counterfactuals", response_model=CounterfactualsListResponse)
+def get_shadow_counterfactuals(
+    limit: int = Query(default=100, ge=1, le=500),
+    source_gate: Optional[str] = Query(default=None),
+    rejection_code: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    _owner: dict = Depends(get_current_owner),
+):
+    """Read-only counterfactual outcomes ledger (SL-first ambiguity resolution, separate from executed PnL)."""
+    stmt = select(CounterfactualOutcome).order_by(desc(CounterfactualOutcome.created_at))
+    if source_gate:
+        stmt = stmt.where(CounterfactualOutcome.source_gate == source_gate)
+    if rejection_code:
+        stmt = stmt.where(CounterfactualOutcome.rejection_code == rejection_code)
+    rows = list(db.execute(stmt.limit(limit)).scalars().all())
+    resolved_r = [float(r.hypothetical_r_net) for r in rows if r.status == "RESOLVED" and r.hypothetical_r_net is not None]
+    return CounterfactualsListResponse(
+        count=len(rows),
+        power_summary=compute_evaluation_power_summary(resolved_r),
+        outcomes=[
+            CounterfactualOutcomeResponse(
+                id=r.id,
+                proposal_uid=r.proposal_uid,
+                signal_uid=r.signal_uid,
+                source_gate=r.source_gate,
+                rejection_code=r.rejection_code,
+                symbol=r.symbol,
+                asset_class=r.asset_class,
+                side=r.side,
+                strategy_name=r.strategy_name,
+                entry_price=r.entry_price,
+                stop_loss=r.stop_loss,
+                take_profit=r.take_profit,
+                horizon_hours=r.horizon_hours,
+                evaluated_from=r.evaluated_from.isoformat(),
+                evaluated_to=r.evaluated_to.isoformat() if r.evaluated_to else None,
+                status=r.status,
+                first_barrier_hit=r.first_barrier_hit,
+                ambiguous_intrabar=bool(r.ambiguous_intrabar),
+                hypothetical_r_net=r.hypothetical_r_net,
+                mfe_r=r.mfe_r,
+                mae_r=r.mae_r,
+                resolved_at=r.resolved_at.isoformat() if r.resolved_at else None,
+            )
+            for r in rows
+        ],
+    )
+
+
 # ------------------------------------------------------------------
 # Multi-Agent Pipeline & Monitoring
 # ------------------------------------------------------------------
 def _run_pipeline_bg(interval: str) -> None:
-    settings = get_settings()
-    with SessionLocal() as db:
-        MultiAgentTradingPipeline(db, settings).run_cycle(interval=interval)
+    if not pipeline_run_lock.acquire(blocking=False):
+        return
+    try:
+        settings = get_settings()
+        with SessionLocal() as db:
+            MultiAgentTradingPipeline(db, settings).run_cycle(interval=interval)
+    finally:
+        pipeline_run_lock.release()
 
 
 @router.post("/pipeline/run")

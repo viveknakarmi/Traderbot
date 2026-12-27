@@ -76,6 +76,26 @@ class Candle(Base):
     close: Mapped[float] = mapped_column(Float, nullable=False)
     volume: Mapped[float] = mapped_column(Float, nullable=False)
     trade_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    source: Mapped[str] = mapped_column(
+        String(40), default="hyperliquid:live_sync", nullable=False, server_default="hyperliquid:live_sync"
+    )
+
+
+class FundingObservation(Base):
+    __tablename__ = "funding_observations"
+    __table_args__ = (
+        UniqueConstraint("symbol", "observed_at", name="uq_funding_obs_symbol_observed"),
+        Index("ix_funding_obs_symbol_time", "symbol", "observed_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    symbol: Mapped[str] = mapped_column(String(32), nullable=False)
+    funding_rate: Mapped[float] = mapped_column(Float, nullable=False)
+    premium: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    source: Mapped[str] = mapped_column(
+        String(40), default="hyperliquid:funding_backfill", nullable=False, server_default="hyperliquid:funding_backfill"
+    )
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class AccountState(Base):
@@ -125,8 +145,71 @@ class TradeProposal(Base):
     execution_result_json: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     rejection_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     rejected_by: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    discovery_source: Mapped[str] = mapped_column(
+        String(32), default="rule_based", nullable=False, server_default="rule_based"
+    )
+    signal_uid: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class ShadowDecision(Base):
+    __tablename__ = "shadow_decisions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    cycle_uid: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    evaluated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    component: Mapped[str] = mapped_column(String(32), nullable=False)  # SHADOW_JUDGE_V12 | SHADOW_BOSS_V20
+    proposal_uid: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    signal_uid: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    symbol: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, index=True)
+    strategy_name: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    verdict: Mapped[str] = mapped_column(String(32), nullable=False)  # PASS|KILL|INSUFFICIENT_DATA|SELECT|NO_TRADE|REJECT
+    rejection_code: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    quota_status: Mapped[str] = mapped_column(String(40), default="OK", nullable=False, server_default="OK")
+    fallback_used: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, server_default="0")
+    rr_net: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    cost_drag: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    breakeven_win_prob: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    ranking_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    payload_json: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class CounterfactualOutcome(Base):
+    __tablename__ = "counterfactual_outcomes"
+    __table_args__ = (
+        UniqueConstraint(
+            "proposal_uid",
+            "source_gate",
+            "horizon_hours",
+            name="uq_counterfactual_prop_gate_horizon",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    proposal_uid: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    signal_uid: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    source_gate: Mapped[str] = mapped_column(String(32), nullable=False)  # GUARD|JUDGE|CONFLICT_RESOLVER|SHADOW_BOSS
+    rejection_code: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    symbol: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    asset_class: Mapped[str] = mapped_column(String(32), nullable=False)
+    side: Mapped[str] = mapped_column(String(8), nullable=False)
+    strategy_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    entry_price: Mapped[float] = mapped_column(Float, nullable=False)
+    stop_loss: Mapped[float] = mapped_column(Float, nullable=False)
+    take_profit: Mapped[float] = mapped_column(Float, nullable=False)
+    horizon_hours: Mapped[int] = mapped_column(Integer, nullable=False)  # 24 | 48
+    evaluated_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    evaluated_to: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(24), default="PENDING", nullable=False, server_default="PENDING")
+    first_barrier_hit: Mapped[Optional[str]] = mapped_column(String(24), nullable=True)  # TP|SL|HORIZON_EXPIRY
+    ambiguous_intrabar: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, server_default="0")
+    hypothetical_r_net: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    mfe_r: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    mae_r: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    details_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class AgentRunLog(Base):

@@ -26,6 +26,10 @@ PROMPT_VERSIONS: dict[str, str] = {
     "JUDGE_BULL": "judge_bull_v1.1",
     "JUDGE_BEAR": "judge_bear_v1.1",
     "JUDGE_ADJUDICATOR": "judge_adjudicator_v1.1",
+    "JUDGE_BULL_V12": "judge_bull_v1.2",
+    "JUDGE_BEAR_V12": "judge_bear_v1.2",
+    "JUDGE_ADJUDICATOR_V12": "judge_adjudicator_v1.2",
+    "BOSS_V20": "boss_v2.0",
     "BANKER": "banker_v1.0",
     "SNIPER": "sniper_v1.0",
     "SCRIBE": "scribe_v1.0",
@@ -43,6 +47,12 @@ _cached_models_list: Optional[list[str]] = None
 _cached_models_at: float = 0.0
 _rate_limited_models: dict[str, float] = {}
 _ollama_lock = threading.Lock()
+
+
+def has_active_rate_limit_cooldown() -> bool:
+    """Return True if any Gemini model currently sits inside an HTTP-429 cooldown window."""
+    now = time.time()
+    return any(exp > now for exp in _rate_limited_models.values())
 
 
 def validate_gemini_key_format(api_key: str) -> bool:
@@ -115,6 +125,7 @@ def _call_gemini_with_fallback(
     system_prompt: str,
     user_content: str,
     expect_json: bool = True,
+    temperature: float = 0.2,
 ) -> tuple[str, str]:
     """
     Call Gemini with dynamic Flash model discovery, 60s HTTP-429 cooldown map,
@@ -142,7 +153,7 @@ def _call_gemini_with_fallback(
     last_err = ""
     for model in models_to_try:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        gen_cfg: dict[str, Any] = {"temperature": 0.2}
+        gen_cfg: dict[str, Any] = {"temperature": temperature}
         if expect_json:
             gen_cfg["responseMimeType"] = "application/json"
         if re.search(r"gemini-2\.5-flash", model, re.IGNORECASE):
@@ -272,6 +283,9 @@ class LLMClient:
         agent_name: str,
         system_prompt: str,
         user_payload: dict[str, Any],
+        *,
+        temperature: float = 0.2,
+        allow_ollama_fallback: bool = True,
     ) -> tuple[Optional[dict[str, Any]], str, float]:
         """
         Returns (parsed_json_or_none, model_descriptor, latency_ms).
@@ -280,19 +294,23 @@ class LLMClient:
         stored_gemini_key = self._get_stored_gemini_key() or self.settings.gemini_api_key.get_secret_value().strip() or None
         env_api_key = self.settings.llm_api_key.get_secret_value()
 
-        # If owner saved a BYOK Gemini key in Settings, prefer Gemini with automatic local Ollama fallback
+        # If owner saved a BYOK Gemini key in Settings, prefer Gemini with optional local Ollama fallback
         if stored_gemini_key and provider in ("none", "gemini", "ollama"):
             start = time.monotonic()
             user_content = json.dumps(user_payload, default=str)
             try:
                 text, winning_model = _call_gemini_with_fallback(
-                    stored_gemini_key, system_prompt, user_content, expect_json=True
+                    stored_gemini_key,
+                    system_prompt,
+                    user_content,
+                    expect_json=True,
+                    temperature=temperature,
                 )
                 latency_ms = round((time.monotonic() - start) * 1000.0, 2)
                 return _safe_parse_json(text), f"gemini:{winning_model}", latency_ms
             except Exception as exc:
                 logger.warning("gemini_failed_trying_ollama_fallback", agent=agent_name, error=str(exc))
-                if self.settings.allow_local_ai_fallback:
+                if allow_ollama_fallback and self.settings.allow_local_ai_fallback:
                     try:
                         fb_model = model if provider == "ollama" else self.settings.ollama_fallback_model
                         text = _call_ollama_serialized(
@@ -317,12 +335,18 @@ class LLMClient:
         try:
             if provider == "gemini":
                 text, winning_model = _call_gemini_with_fallback(
-                    env_api_key, system_prompt, user_content, expect_json=True
+                    env_api_key,
+                    system_prompt,
+                    user_content,
+                    expect_json=True,
+                    temperature=temperature,
                 )
                 latency_ms = round((time.monotonic() - start) * 1000.0, 2)
                 return _safe_parse_json(text), f"gemini:{winning_model}", latency_ms
 
             if provider == "ollama":
+                if not allow_ollama_fallback:
+                    return None, "deterministic:ollama_disabled_for_shadow", 0.0
                 text = _call_ollama_serialized(
                     self.settings.ollama_base_url, model, system_prompt, user_content, expect_json=True
                 )
