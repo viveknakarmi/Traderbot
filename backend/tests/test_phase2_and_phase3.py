@@ -208,3 +208,34 @@ def test_learning_analytics_report_ab_and_calibration():
             assert all(r["calibration_status"] == "INSUFFICIENT_SAMPLE" for r in rep["confidence_calibration"])
     finally:
         eng.dispose()
+
+
+def test_overview_stream_toggle_isolation():
+    from app.api.routes import get_overview
+
+    eng, Session = _make_session()
+    settings = Settings(enable_stream_b_ai_discovery=True)
+    try:
+        with Session() as db:
+            paper_a = PaperTradingEngine(db, settings, stream=STREAM_A)
+            paper_b = PaperTradingEngine(db, settings, stream=STREAM_B)
+            _, acct_a = paper_a.ensure_initialized()
+            _, acct_b = paper_b.ensure_initialized()
+
+            acct_b.equity = 9840.0
+            acct_b.daily_pnl_pct = -1.60
+            acct_b.drawdown_pct = 1.60
+            db.commit()
+
+            ov_a = get_overview(stream=STREAM_A, db=db, settings=settings, _owner={"sub": "admin", "role": "owner"})
+            ov_b = get_overview(stream=STREAM_B, db=db, settings=settings, _owner={"sub": "admin", "role": "owner"})
+
+            assert ov_a["account"]["research_stream"] == STREAM_A
+            assert ov_a["account"]["equity"] == acct_a.equity
+            assert ov_a["controls"]["daily_loss_lockout"] is False
+
+            assert ov_b["account"]["research_stream"] == STREAM_B
+            assert ov_b["account"]["equity"] == 9840.0
+            assert ov_b["controls"]["daily_loss_lockout"] is True
+    finally:
+        eng.dispose()

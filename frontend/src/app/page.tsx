@@ -212,6 +212,7 @@ export default function TradingTerminalPage() {
   const [pipeStrategyFilter, setPipeStrategyFilter] = useState<string>("ALL");
   const [pipeSortBy, setPipeSortBy] = useState<string>("NEWEST");
   const [posStreamFilter, setPosStreamFilter] = useState<string>("ALL");
+  const [activeStream, setActiveStream] = useState<"stream_a_rules" | "stream_b_ai">("stream_a_rules");
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -300,11 +301,11 @@ export default function TradingTerminalPage() {
     setErrorMsg(null);
     try {
       const [ov, ag, pr, pos, perf, bts, aud, setg, reps, mw, ap, me] = await Promise.all([
-        apiRequest<any>("/api/overview", { token }),
+        apiRequest<any>(`/api/overview?stream=${activeStream}`, { token }),
         apiRequest<any>("/api/agents/status", { token }),
         apiRequest<any>("/api/proposals?limit=150", { token }),
         apiRequest<any>("/api/positions", { token }),
-        apiRequest<any>("/api/performance", { token }),
+        apiRequest<any>(`/api/performance?stream=${activeStream}`, { token }),
         apiRequest<any>("/api/backtests", { token }),
         apiRequest<any>(
           `/api/audit-log?limit=100${auditActor ? `&actor=${auditActor}` : ""}${auditSymbol ? `&symbol=${auditSymbol}` : ""}`,
@@ -342,7 +343,7 @@ export default function TradingTerminalPage() {
     } finally {
       setLoading(false);
     }
-  }, [token, auditActor, auditSymbol]);
+  }, [token, auditActor, auditSymbol, activeStream]);
 
   useEffect(() => {
     if (token) {
@@ -918,6 +919,40 @@ export default function TradingTerminalPage() {
         {/* TAB 1: OVERVIEW */}
         {tab === "overview" && (
           <div className="space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#101722] px-4 py-3">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">Active Ledger:</span>
+                <div className="inline-flex rounded-lg border border-slate-700 bg-slate-950 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setActiveStream("stream_a_rules")}
+                    className={`px-3 py-1 rounded-md text-xs font-semibold transition ${
+                      activeStream === "stream_a_rules"
+                        ? "bg-sky-600 text-white"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    Stream A (Control)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveStream("stream_b_ai")}
+                    className={`px-3 py-1 rounded-md text-xs font-semibold transition ${
+                      activeStream === "stream_b_ai"
+                        ? "bg-violet-600 text-white"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    Stream B (AI)
+                  </button>
+                </div>
+              </div>
+              <span className="text-xs text-slate-400">
+                {activeStream === "stream_b_ai"
+                  ? "Viewing isolated $10,000 Paper Account for Stream B (Autonomous AI Discovery)."
+                  : "Viewing isolated $10,000 Paper Account for Stream A (Rule-Based Control)."}
+              </span>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
               <MetricCard label="Account Equity" value={fmtUsd(acct?.equity)} sub={`Peak: ${fmtUsd(acct?.peak_equity)}`} />
               <MetricCard label="Available Balance" value={fmtUsd(acct?.available_balance)} sub={`Margin Used: ${fmtUsd(acct?.margin_used)}`} />
@@ -956,7 +991,17 @@ export default function TradingTerminalPage() {
                     : "CLEAR"
                 }
                 positive={!(ctrl?.drawdown_lockout || ctrl?.daily_loss_lockout || ctrl?.weekly_loss_lockout)}
-                sub={ctrl?.kill_switch_active ? "Kill Switch ON" : "Trading Permitted"}
+                sub={
+                  ctrl?.kill_switch_active
+                    ? "Kill Switch ON"
+                    : ctrl?.drawdown_lockout
+                      ? "Max Drawdown Limit"
+                      : ctrl?.daily_loss_lockout
+                        ? "Daily Loss Limit Breached"
+                        : ctrl?.weekly_loss_lockout
+                          ? "Weekly Loss Limit Breached"
+                          : "Trading Permitted"
+                }
               />
             </div>
 
@@ -1374,13 +1419,14 @@ export default function TradingTerminalPage() {
               </span>
             </div>
             <div className="rounded-xl border border-slate-800 bg-[#101722] overflow-x-auto">
-              <table className="w-full min-w-[780px] text-left text-xs">
+              <table className="w-full min-w-[920px] text-left text-xs">
                 <thead className="border-b border-slate-800 text-slate-400 uppercase bg-slate-950/50">
                   <tr>
                     <th className="p-3">Instrument</th>
                     <th className="p-3">Stream</th>
                     <th className="p-3">Side</th>
                     <th className="p-3">Status</th>
+                    <th className="p-3">Acquired</th>
                     <th className="p-3">Entry / Current</th>
                     <th className="p-3">Size / Notional</th>
                     <th className="p-3">Margin / Lev</th>
@@ -1393,7 +1439,7 @@ export default function TradingTerminalPage() {
                 <tbody className="divide-y divide-slate-800/70 mono">
                   {filteredPositions.length === 0 ? (
                     <tr>
-                      <td colSpan={11} className="p-6 text-center text-slate-500">
+                      <td colSpan={12} className="p-6 text-center text-slate-500">
                         No open or closed positions match this stream filter.
                       </td>
                     </tr>
@@ -1423,6 +1469,12 @@ export default function TradingTerminalPage() {
                         </td>
                         <td className={`p-3 font-bold ${pos.side === "LONG" ? "text-emerald-400" : "text-red-400"}`}>{pos.side}</td>
                         <td className="p-3"><StatusPill status={pos.status} /></td>
+                        <td className="p-3 text-slate-300 whitespace-nowrap">
+                          <div>{fmtLocalTime(pos.opened_at)}</div>
+                          {pos.closed_at && (
+                            <div className="text-[10px] text-slate-500">Closed: {fmtLocalTime(pos.closed_at)}</div>
+                          )}
+                        </td>
                         <td className="p-3">{pos.entry_price} / {pos.current_price}</td>
                         <td className="p-3">{pos.quantity} ({fmtUsd(pos.notional_usd)})</td>
                         <td className="p-3">{fmtUsd(pos.margin_usd)} ({pos.leverage}x)</td>
@@ -1458,7 +1510,18 @@ export default function TradingTerminalPage() {
             <div className="rounded-xl border border-sky-500/30 bg-sky-500/5 p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h2 className="text-sm font-bold text-white">Plain-English Fund Briefing</h2>
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-sm font-bold text-white">Plain-English Fund Briefing</h2>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                        activeStream === "stream_b_ai"
+                          ? "bg-violet-500/15 text-violet-300 border-violet-500/40"
+                          : "bg-sky-500/15 text-sky-300 border-sky-500/40"
+                      }`}
+                    >
+                      {activeStream === "stream_b_ai" ? "STREAM B (AI)" : "STREAM A (CONTROL)"}
+                    </span>
+                  </div>
                   <p className="text-xs text-slate-400">Everyday summary of how your virtual fund is doing and what the AI team has been up to.</p>
                 </div>
                 <div className="flex flex-wrap gap-2">

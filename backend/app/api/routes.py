@@ -87,7 +87,7 @@ from app.services.autopilot import autopilot_worker, pipeline_run_lock
 from app.services.intelligence import MarketIntelligenceService
 from app.services.learning import LearningAnalyticsService
 from app.services.market_data import MarketDataService, SUPPORTED_INTERVALS, classify_asset
-from app.services.paper_trading import PaperTradingEngine
+from app.services.paper_trading import PaperTradingEngine, STREAM_A, STREAM_B
 from app.strategies.engine import DEFAULT_STRATEGY_ENABLED, DEFAULT_STRATEGY_PARAMS, candles_to_df, compute_rsi
 
 router = APIRouter(prefix="/api")
@@ -404,11 +404,13 @@ def logout(db: Session = Depends(get_db), owner: dict = Depends(get_current_owne
 # ------------------------------------------------------------------
 @router.get("/overview")
 def get_overview(
+    stream: str = Query(default=STREAM_A),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
     _owner: dict = Depends(get_current_owner),
 ):
-    paper = PaperTradingEngine(db, settings)
+    resolved_stream = STREAM_B if stream == STREAM_B else STREAM_A
+    paper = PaperTradingEngine(db, settings, stream=resolved_stream)
     ctrl, acct = paper.ensure_initialized()
     open_positions = paper.get_open_positions("PAPER")
     total_notional = sum(p.notional_usd for p in open_positions)
@@ -416,12 +418,22 @@ def get_overview(
     sniper_health = IsolatedExecutionService(db, settings).health_check()
     eligibility = paper.get_live_eligibility_status()
 
+    if resolved_stream == STREAM_B:
+        drawdown_lockout = acct.drawdown_pct >= settings.max_drawdown_pct
+        daily_loss_lockout = acct.daily_pnl_pct <= -settings.max_daily_loss_pct
+        weekly_loss_lockout = acct.weekly_pnl_pct <= -settings.max_weekly_loss_pct
+    else:
+        drawdown_lockout = ctrl.drawdown_lockout
+        daily_loss_lockout = ctrl.daily_loss_lockout
+        weekly_loss_lockout = ctrl.weekly_loss_lockout
+
     recent_risk = (
         db.execute(select(RiskEvent).order_by(desc(RiskEvent.created_at)).limit(5)).scalars().all()
     )
     return {
         "account": {
             "mode": ctrl.trading_mode,
+            "research_stream": resolved_stream,
             "equity": acct.equity,
             "available_balance": acct.available_balance,
             "margin_used": acct.margin_used,
@@ -440,9 +452,9 @@ def get_overview(
             "trading_mode": ctrl.trading_mode,
             "kill_switch_active": ctrl.kill_switch_active,
             "kill_switch_reason": ctrl.kill_switch_reason,
-            "drawdown_lockout": ctrl.drawdown_lockout,
-            "daily_loss_lockout": ctrl.daily_loss_lockout,
-            "weekly_loss_lockout": ctrl.weekly_loss_lockout,
+            "drawdown_lockout": drawdown_lockout,
+            "daily_loss_lockout": daily_loss_lockout,
+            "weekly_loss_lockout": weekly_loss_lockout,
             "live_trading_enabled": ctrl.live_trading_enabled,
         },
         "system_health": sniper_health,
