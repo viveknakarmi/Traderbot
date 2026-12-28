@@ -173,7 +173,7 @@ def test_ai_discovery_disabled_by_default_and_clamps_prices_deterministically():
 
 def test_learning_analytics_report_ab_and_calibration():
     eng, Session = _make_session()
-    settings = Settings()
+    settings = Settings(enable_stream_b_ai_discovery=False)
     try:
         with Session() as db:
             now = datetime(2027, 1, 5, 15, 0, 0, tzinfo=timezone.utc)

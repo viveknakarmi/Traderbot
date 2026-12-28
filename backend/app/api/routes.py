@@ -924,6 +924,8 @@ def list_proposals(
                 "side": p.side,
                 "strategy_name": p.strategy_name,
                 "source_agent": p.source_agent,
+                "discovery_source": p.discovery_source,
+                "research_stream": p.research_stream,
                 "state": p.state,
                 "entry_price": p.entry_price,
                 "stop_loss": p.stop_loss,
@@ -964,6 +966,7 @@ def list_positions(
             {
                 "position_uid": p.position_uid,
                 "mode": p.mode,
+                "research_stream": p.research_stream,
                 "symbol": p.symbol,
                 "side": p.side,
                 "strategy_name": p.strategy_name,

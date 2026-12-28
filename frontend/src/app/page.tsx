@@ -207,9 +207,11 @@ export default function TradingTerminalPage() {
 
   // Trade Pipeline filter & sort
   const [pipeStateFilter, setPipeStateFilter] = useState<string>("ALL");
+  const [pipeStreamFilter, setPipeStreamFilter] = useState<string>("ALL");
   const [pipeSymbolFilter, setPipeSymbolFilter] = useState<string>("ALL");
   const [pipeStrategyFilter, setPipeStrategyFilter] = useState<string>("ALL");
   const [pipeSortBy, setPipeSortBy] = useState<string>("NEWEST");
+  const [posStreamFilter, setPosStreamFilter] = useState<string>("ALL");
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -1150,6 +1152,7 @@ export default function TradingTerminalPage() {
               if (pipeStateFilter === "REJECTED_RISK") return p.state === "REJECTED" && p.rejected_by === "RISK_ENGINE";
               return true;
             })
+            .filter((p) => pipeStreamFilter === "ALL" || (p.research_stream || "stream_a_rules") === pipeStreamFilter)
             .filter((p) => pipeSymbolFilter === "ALL" || p.symbol === pipeSymbolFilter)
             .filter((p) => pipeStrategyFilter === "ALL" || p.strategy_name === pipeStrategyFilter)
             .sort((a, b) => {
@@ -1191,6 +1194,15 @@ export default function TradingTerminalPage() {
                 ))}
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs">
+                <select
+                  value={pipeStreamFilter}
+                  onChange={(e) => setPipeStreamFilter(e.target.value)}
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                >
+                  <option value="ALL">All Streams</option>
+                  <option value="stream_a_rules">Stream A (Rules)</option>
+                  <option value="stream_b_ai">Stream B (AI)</option>
+                </select>
                 <select
                   value={pipeSymbolFilter}
                   onChange={(e) => setPipeSymbolFilter(e.target.value)}
@@ -1238,6 +1250,15 @@ export default function TradingTerminalPage() {
                       <span className="font-bold text-sm text-white">{displaySymbol(p.symbol)}</span>
                       <span className={`px-2 py-0.5 rounded text-[11px] font-bold ${p.side === "LONG" ? "bg-emerald-500/15 text-emerald-400" : "bg-red-500/15 text-red-400"}`}>
                         {p.side}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold mono border ${
+                          p.research_stream === "stream_b_ai"
+                            ? "bg-violet-500/15 text-violet-300 border-violet-500/40"
+                            : "bg-slate-800 text-slate-300 border-slate-700"
+                        }`}
+                      >
+                        {p.research_stream === "stream_b_ai" ? "STREAM B (AI)" : "STREAM A"}
                       </span>
                       <span className="text-xs text-sky-400">{p.strategy_name}</span>
                       <span className="text-[11px] text-slate-400">by {p.source_agent}</span>
@@ -1318,70 +1339,117 @@ export default function TradingTerminalPage() {
           />
         )}
 
-        {tab === "positions" && (
-          <div className="rounded-xl border border-slate-800 bg-[#101722] overflow-x-auto">
-            <table className="w-full min-w-[700px] text-left text-xs">
-              <thead className="border-b border-slate-800 text-slate-400 uppercase bg-slate-950/50">
-                <tr>
-                  <th className="p-3">Instrument</th>
-                  <th className="p-3">Side</th>
-                  <th className="p-3">Status</th>
-                  <th className="p-3">Entry / Current</th>
-                  <th className="p-3">Size / Notional</th>
-                  <th className="p-3">Margin / Lev</th>
-                  <th className="p-3">SL / TP</th>
-                  <th className="p-3">Liq Px</th>
-                  <th className="p-3">PnL</th>
-                  <th className="p-3">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/70 mono">
-                {positions.length === 0 ? (
+        {tab === "positions" && (() => {
+          const openStreamA = positions.filter((p) => p.status === "OPEN" && (p.research_stream || "stream_a_rules") === "stream_a_rules").length;
+          const openStreamB = positions.filter((p) => p.status === "OPEN" && p.research_stream === "stream_b_ai").length;
+          const filteredPositions = positions.filter(
+            (p) => posStreamFilter === "ALL" || (p.research_stream || "stream_a_rules") === posStreamFilter
+          );
+          return (
+          <div className="space-y-3">
+            <div className="rounded-xl border border-slate-800 bg-[#101722] p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: "ALL", label: `All Streams (${openStreamA + openStreamB} open)` },
+                  { id: "stream_a_rules", label: `Stream A — Rules (${openStreamA}/3 open)` },
+                  { id: "stream_b_ai", label: `Stream B — AI (${openStreamB}/3 open)` },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    onClick={() => setPosStreamFilter(opt.id)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition ${
+                      posStreamFilter === opt.id
+                        ? opt.id === "stream_b_ai"
+                          ? "bg-violet-500/20 text-violet-300 border-violet-500/50"
+                          : "bg-sky-500/20 text-sky-300 border-sky-500/50"
+                        : "bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <span className="text-[11px] text-slate-400">
+                Each stream has its own isolated $10,000 PAPER ledger &amp; 3-slot limit.
+              </span>
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-[#101722] overflow-x-auto">
+              <table className="w-full min-w-[780px] text-left text-xs">
+                <thead className="border-b border-slate-800 text-slate-400 uppercase bg-slate-950/50">
                   <tr>
-                    <td colSpan={10} className="p-6 text-center text-slate-500">
-                      No open or closed positions recorded yet.
-                    </td>
+                    <th className="p-3">Instrument</th>
+                    <th className="p-3">Stream</th>
+                    <th className="p-3">Side</th>
+                    <th className="p-3">Status</th>
+                    <th className="p-3">Entry / Current</th>
+                    <th className="p-3">Size / Notional</th>
+                    <th className="p-3">Margin / Lev</th>
+                    <th className="p-3">SL / TP</th>
+                    <th className="p-3">Liq Px</th>
+                    <th className="p-3">PnL</th>
+                    <th className="p-3">Action</th>
                   </tr>
-                ) : (
-                  positions.map((pos) => (
-                    <tr key={pos.position_uid} className="hover:bg-slate-900/50">
-                      <td className="p-3 font-bold text-white">
-                        <button
-                          type="button"
-                          onClick={() => openChartForSymbol(pos.symbol)}
-                          className="hover:text-sky-400 underline decoration-slate-700 hover:decoration-sky-400 underline-offset-2 transition"
-                          title={`View ${displaySymbol(pos.symbol)} chart & position levels`}
-                        >
-                          {displaySymbol(pos.symbol)}
-                        </button>
-                      </td>
-                      <td className={`p-3 font-bold ${pos.side === "LONG" ? "text-emerald-400" : "text-red-400"}`}>{pos.side}</td>
-                      <td className="p-3"><StatusPill status={pos.status} /></td>
-                      <td className="p-3">{pos.entry_price} / {pos.current_price}</td>
-                      <td className="p-3">{pos.quantity} ({fmtUsd(pos.notional_usd)})</td>
-                      <td className="p-3">{fmtUsd(pos.margin_usd)} ({pos.leverage}x)</td>
-                      <td className="p-3 text-slate-300">{pos.stop_loss} / {pos.take_profit}</td>
-                      <td className="p-3 text-amber-400">{pos.liquidation_price ?? "—"}</td>
-                      <td className={`p-3 font-bold ${(pos.status === "OPEN" ? pos.unrealised_pnl : pos.realised_pnl) >= 0 ? "text-emerald-400" : "text-red-400"}`}>
-                        {fmtUsd(pos.status === "OPEN" ? pos.unrealised_pnl : pos.realised_pnl)}
-                      </td>
-                      <td className="p-3">
-                        {pos.status === "OPEN" && (
-                          <button
-                            onClick={() => handleClosePosition(pos.position_uid)}
-                            className="px-2 py-1 rounded bg-red-500/20 hover:bg-red-500/30 text-red-300 text-[11px]"
-                          >
-                            Close
-                          </button>
-                        )}
+                </thead>
+                <tbody className="divide-y divide-slate-800/70 mono">
+                  {filteredPositions.length === 0 ? (
+                    <tr>
+                      <td colSpan={11} className="p-6 text-center text-slate-500">
+                        No open or closed positions match this stream filter.
                       </td>
                     </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+                  ) : (
+                    filteredPositions.map((pos) => (
+                      <tr key={pos.position_uid} className="hover:bg-slate-900/50">
+                        <td className="p-3 font-bold text-white">
+                          <button
+                            type="button"
+                            onClick={() => openChartForSymbol(pos.symbol)}
+                            className="hover:text-sky-400 underline decoration-slate-700 hover:decoration-sky-400 underline-offset-2 transition"
+                            title={`View ${displaySymbol(pos.symbol)} chart & position levels`}
+                          >
+                            {displaySymbol(pos.symbol)}
+                          </button>
+                        </td>
+                        <td className="p-3">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                              pos.research_stream === "stream_b_ai"
+                                ? "bg-violet-500/15 text-violet-300 border-violet-500/40"
+                                : "bg-slate-800 text-slate-300 border-slate-700"
+                            }`}
+                          >
+                            {pos.research_stream === "stream_b_ai" ? "STREAM B (AI)" : "STREAM A"}
+                          </span>
+                        </td>
+                        <td className={`p-3 font-bold ${pos.side === "LONG" ? "text-emerald-400" : "text-red-400"}`}>{pos.side}</td>
+                        <td className="p-3"><StatusPill status={pos.status} /></td>
+                        <td className="p-3">{pos.entry_price} / {pos.current_price}</td>
+                        <td className="p-3">{pos.quantity} ({fmtUsd(pos.notional_usd)})</td>
+                        <td className="p-3">{fmtUsd(pos.margin_usd)} ({pos.leverage}x)</td>
+                        <td className="p-3 text-slate-300">{pos.stop_loss} / {pos.take_profit}</td>
+                        <td className="p-3 text-amber-400">{pos.liquidation_price ?? "—"}</td>
+                        <td className={`p-3 font-bold ${(pos.status === "OPEN" ? pos.unrealised_pnl : pos.realised_pnl) >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+                          {fmtUsd(pos.status === "OPEN" ? pos.unrealised_pnl : pos.realised_pnl)}
+                        </td>
+                        <td className="p-3">
+                          {pos.status === "OPEN" && (
+                            <button
+                              onClick={() => handleClosePosition(pos.position_uid)}
+                              className="px-2 py-1 rounded bg-red-500/20 hover:bg-red-500/30 text-red-300 text-[11px]"
+                            >
+                              Close
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
-        )}
+          );
+        })()}
 
         {/* TAB 5: PERFORMANCE */}
         {tab === "performance" && (
